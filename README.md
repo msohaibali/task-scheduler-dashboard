@@ -12,6 +12,8 @@ A lightweight, self-hosted web dashboard for monitoring and managing selected **
 
 **Created by Sohaib**
 
+![Task Scheduler Dashboard showing five scheduled tasks with their state, last and next run, and actions](assets/dashboard.png)
+
 The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It is not a replacement for Windows Task Scheduler and does not require Azure, a database server, Node.js or a frontend build step.
 
 > **Deployment boundary:** the application intentionally listens on loopback (`127.0.0.1:8765`) only. It does not establish remote connectivity, bypass VPN requirements, open firewall ports or install a remote-access agent. Use only on machines and tasks you are authorized to administer. Off-machine access requires a separately approved access design. Do not expose this local HTTP application directly to a network. For short-lived demonstrations, see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel).
@@ -201,6 +203,8 @@ Changes made in **Manage tasks** apply immediately. Each change re-reads `config
 
 Select **Manage tasks** to see the configured tasks with their Windows path, log folder and permissions.
 
+![Manage tasks panel with the configured task list and the Browse Windows tasks picker](assets/manage-tasks.png)
+
 - **+ Add task** opens a form. **Browse Windows tasks** lists the tasks that the application's Windows account can see, with Microsoft's built-in tasks hidden by default. You can also type the full path, for example `\Automation\DataSync`.
 - **Edit** changes the label, log folder, permissions or the Windows task. The task ID never changes, so the activity history stays linked.
 - **Remove** takes the task off the dashboard after you confirm with your password. The task in Windows Task Scheduler is not changed or deleted.
@@ -339,6 +343,7 @@ The test suite uses a simulated scheduler, temporary log folders and a temporary
 ```text
 task-scheduler-dashboard/
 ├── .github/workflows/tests.yml  # Windows CI for simulated tests
+├── assets/                      # README screenshots (sample data)
 ├── static/
 │   ├── index.html               # Dashboard markup
 │   ├── style.css                # Responsive styling
