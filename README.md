@@ -342,7 +342,9 @@ The test suite uses a simulated scheduler, temporary log folders and a temporary
 
 ```text
 task-scheduler-dashboard/
-├── .github/workflows/tests.yml  # Windows CI for simulated tests
+├── .github/
+│   ├── ISSUE_TEMPLATE/          # Bug report and feature request forms
+│   └── workflows/tests.yml      # Windows CI for simulated tests
 ├── assets/                      # README screenshots (sample data)
 ├── static/
 │   ├── index.html               # Dashboard markup
@@ -358,6 +360,7 @@ task-scheduler-dashboard/
 ├── config.example.json          # Generic sample configuration
 ├── pyproject.toml               # uv dependency metadata
 ├── uv.lock                      # Pinned dependency versions
+├── CONTRIBUTING.md              # How to set up, test and submit changes
 ├── LICENSE                      # MIT license
 ├── SECURITY.md                  # Vulnerability reporting policy
 └── README.md                    # This guide
@@ -369,7 +372,7 @@ Generated locally: `.venv/`, `config.json`, `auth.json`, and `audit.sqlite3`. Ke
 
 The project uses generic examples and includes no real organization or task data. Before publishing, confirm you own or are authorized to publish the code and review the selected license. Create a public GitHub repository, inspect all staged files and include the generated `uv.lock` if available. Never commit live configuration, password hashes, databases, real logs, or client details. If any sensitive material was previously committed, simply adding `.gitignore` does not remove it from Git history.
 
-Contributions are welcome: open an issue with a minimal, sanitized reproduction, or submit a pull request with tests. Keep local-only and task allowlist restrictions intact. For suspected security issues, follow [SECURITY.md](SECURITY.md) instead of posting sensitive reproduction data publicly.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and pull request steps, and use the issue templates for bug reports and feature requests. Keep local-only and task allowlist restrictions intact. For suspected security issues, follow [SECURITY.md](SECURITY.md) instead of posting sensitive reproduction data publicly.
 
 Official references: [uv documentation](https://docs.astral.sh/uv/), [FastAPI](https://fastapi.tiangolo.com/), [Microsoft ScheduledTasks module](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/).
 
