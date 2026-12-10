@@ -1,7 +1,7 @@
 import unittest,tempfile,hashlib,json,os
 from pathlib import Path
 from fastapi.testclient import TestClient
-from app import create_app,load_tasks,MAX_LOG_BYTES
+from app import create_app,load_tasks,MAX_LOG_BYTES,normalize_tasks,save_tasks,make_id,ConflictError
 class TestApp(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup); self.calls=[]
@@ -95,4 +95,98 @@ class TestApp(unittest.TestCase):
         self.assertEqual(c.post('/api/logout',headers={'Origin':'https://other.trycloudflare.com'}).status_code,403)
         for bad in ('*','https://demo.trycloudflare.com','demo','a.com:80'):
             with self.assertRaises(ValueError,msg=bad):create_app({},auth,Path(self.tmp.name)/'bad.sqlite3',lambda p:[],public_host=bad)
+    def test_config_core(self):
+        self.assertEqual(normalize_tasks([]),{})
+        mk=lambda i:{'id':f't{i}','label':f'T{i}','path':'\\','name':f'N{i}'}
+        with self.assertRaises(ConflictError):normalize_tasks([mk(i) for i in range(51)])
+        with self.assertRaises(ConflictError):normalize_tasks([mk(1),dict(mk(2),name='n1')])
+        try: normalize_tasks([dict(mk(1),name='a*')]); self.fail('wildcard accepted')
+        except ConflictError: self.fail('wildcard raised ConflictError')
+        except ValueError: pass
+        path=Path(self.tmp.name)/'config.json'
+        data=normalize_tasks([dict(mk(1),log_path=str(self.logs)),dict(mk(2),log_dir=str(self.logs),log_path='')])
+        save_tasks(path,data)
+        self.assertEqual(load_tasks(path),data)
+        raw=path.read_text(encoding='utf-8');self.assertNotIn('log_dir',raw);self.assertEqual(len(json.loads(raw)['tasks']),2)
+        self.assertFalse(Path(str(path)+'.tmp').exists())
+    def test_make_id(self):
+        self.assertEqual(make_id('Daily Report',set()),'daily-report')
+        self.assertEqual(make_id('Daily Report',{'daily-report'}),'daily-report-2')
+        self.assertEqual(make_id('مرحبا',set()),'task')
+        self.assertEqual(make_id('!!!',{'task'}),'task-2')
+        self.assertLessEqual(len(make_id('x'*100,set())),48)
+    def make_managed(self,backend=None):
+        self.cfg=Path(self.tmp.name)/'config.json'
+        self.cfg.write_text(json.dumps({'tasks':[{'id':'x','name':'Test','path':'\\','label':'Test','log_path':str(self.logs)}]}),encoding='utf-8')
+        self.mcalls=[]
+        def fake(p):
+            self.mcalls.append(p)
+            if p['operation']=='list': return [{'id':t['id'],'state':'Unavailable' if t['name']=='Missing' else 'Ready'} for t in p['tasks']]
+            if p['operation']=='discover': return [{'path':'\\Microsoft\\','name':'X','state':'Ready'},{'path':'\\Automation\\','name':'InvoiceExport','state':'Ready'},{'path':'\\','name':'DailyReport','state':'Disabled'}]
+            return {'accepted':True}
+        salt=b'x'*32;auth={'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',b'long-test-password',salt,600000).hex()}
+        c=TestClient(create_app(load_tasks(self.cfg),auth,Path(self.tmp.name)/'m.sqlite3',backend or fake,config_path=self.cfg),base_url='http://127.0.0.1:8765')
+        r=c.post('/api/login',json={'password':'long-test-password'},headers={'Origin':'http://127.0.0.1:8765'});self.assertEqual(r.status_code,200)
+        self.mh={'Origin':'http://127.0.0.1:8765','X-CSRF-Token':r.json()['csrf']}
+        return c
+    def change(self,c,method,url,task=None,password='long-test-password'):
+        body={'password':password} if password is not None else {}
+        if task is not None: body['task']=task
+        return c.request(method,url,json=body,headers=self.mh)
+    def disk(self): return json.loads(self.cfg.read_text(encoding='utf-8'))['tasks']
+    def test_manage_add_edit_delete(self):
+        c=self.make_managed();new={'label':'Invoice Export','path':'\\Automation\\','name':'InvoiceExport'}
+        r=self.change(c,'POST','/api/config/tasks',new);self.assertEqual(r.status_code,201,r.text);self.assertEqual(r.json()['id'],'invoice-export')
+        self.assertEqual(len(self.disk()),2)
+        self.assertIn('invoice-export',[t['id'] for t in c.get('/api/tasks').json()['tasks']])
+        self.assertEqual(c.get('/api/config/tasks').json()['tasks'][0]['log_path'],str(self.logs))
+        r=self.change(c,'PUT','/api/config/tasks/invoice-export',dict(new,label='Invoices'));self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.json()['id'],'invoice-export');self.assertEqual(self.disk()[1]['label'],'Invoices')
+        before=len(self.mcalls)
+        r=self.change(c,'DELETE','/api/config/tasks/invoice-export');self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json(),{'deleted':'invoice-export'})
+        self.assertEqual(self.mcalls[before:],[]);self.assertEqual(len(self.disk()),1)
+        self.assertEqual(c.get('/api/tasks/invoice-export/logs').status_code,404)
+        self.assertEqual(self.change(c,'DELETE','/api/config/tasks/invoice-export').status_code,404)
+        actions={e['action'] for e in c.get('/api/audit').json()['entries']}
+        self.assertTrue({'config-add','config-edit','config-delete'}<=actions)
+    def test_manage_password_and_rate_limit(self):
+        c=self.make_managed();new={'label':'A','path':'\\Automation\\','name':'InvoiceExport'};orig=self.cfg.read_text()
+        self.assertEqual(self.change(c,'POST','/api/config/tasks',new,password='wrong-password').status_code,403)
+        self.assertEqual(self.cfg.read_text(),orig)
+        self.assertEqual(self.change(c,'POST','/api/config/tasks',new,password=None).status_code,422)
+        for _ in range(4): self.assertEqual(self.change(c,'PUT','/api/config/tasks/x',new,password='wrong-password').status_code,403)
+        self.assertEqual(self.change(c,'POST','/api/config/tasks',new).status_code,429)
+        self.assertEqual(self.cfg.read_text(),orig)
+    def test_manage_validation(self):
+        c=self.make_managed();ok={'label':'A','path':'\\Automation\\','name':'InvoiceExport'}
+        for task,status in [(dict(ok,name='Inv*'),422),({'label':'Dup','path':'\\','name':'test'},409),(dict(ok,log_path='relative\\logs'),422),(dict(ok,log_path=str(Path(self.tmp.name)/'nope')),422),(dict(ok,name='Missing'),422)]:
+            r=self.change(c,'POST','/api/config/tasks',task);self.assertEqual(r.status_code,status,(task,r.text))
+        self.assertIn('not found',self.change(c,'POST','/api/config/tasks',dict(ok,name='Missing')).json()['detail'])
+        self.assertEqual(self.change(c,'PUT','/api/config/tasks/x',{'label':'Renamed','path':'\\','name':'Test'}).status_code,200)
+        self.assertEqual(self.change(c,'PUT','/api/config/tasks/nope',ok).status_code,404)
+        self.cfg.write_text(json.dumps({'tasks':[{'id':f't{i}','label':'T','path':'\\','name':f'N{i}'} for i in range(50)]}))
+        self.assertEqual(self.change(c,'POST','/api/config/tasks',ok).status_code,409)
+    def test_manage_preserves_hand_edits_and_bad_file(self):
+        c=self.make_managed();tasks=self.disk();tasks.append({'id':'hand','label':'Hand','path':'\\','name':'HandMade'})
+        self.cfg.write_text(json.dumps({'tasks':tasks}))
+        self.assertEqual(self.change(c,'POST','/api/config/tasks',{'label':'A','path':'\\Automation\\','name':'InvoiceExport'}).status_code,201)
+        self.assertEqual([t['id'] for t in self.disk()],['x','hand','a'])
+        self.cfg.write_text('{bad')
+        r=self.change(c,'POST','/api/config/tasks',{'label':'B','path':'\\','name':'Other'});self.assertEqual(r.status_code,422);self.assertIn('config.json',r.json()['detail'])
+        self.assertEqual(self.cfg.read_text(),'{bad')
+    def test_discover(self):
+        c=self.make_managed();rows=c.get('/api/windows-tasks').json()['tasks']
+        self.assertEqual([r['path']+r['name'] for r in rows],['\\DailyReport','\\Automation\\InvoiceExport','\\Microsoft\\X'])
+        self.assertTrue(any(e['action']=='discover' for e in c.get('/api/audit').json()['entries']))
+        def broken(p):
+            if p['operation']=='discover': raise RuntimeError('Windows Task Scheduler is only available on Windows.')
+            return []
+        c2=self.make_managed(broken);r=c2.get('/api/windows-tasks');self.assertEqual(r.status_code,503);self.assertIn('Windows',r.json()['detail'])
+    def test_manage_requires_csrf_and_origin(self):
+        c=self.make_managed();body={'password':'long-test-password','task':{'label':'A','path':'\\Automation\\','name':'InvoiceExport'}}
+        self.assertEqual(c.post('/api/config/tasks',json=body,headers={'Origin':'http://127.0.0.1:8765'}).status_code,403)
+        self.assertEqual(c.post('/api/config/tasks',json=body,headers={**self.mh,'Origin':'https://evil.example'}).status_code,403)
+        self.assertEqual(len(self.disk()),1)
+    def test_manage_disabled_without_config_path(self):
+        self.login();self.assertIn(self.c.post('/api/config/tasks',json={},headers=self.headers).status_code,(404,405))
 if __name__=='__main__':unittest.main()

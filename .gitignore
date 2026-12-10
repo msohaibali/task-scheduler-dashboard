@@ -1,5 +1,6 @@
 # Local secrets and task configuration
 /config.json
+/config.json.tmp
 /auth.json
 *.sqlite3
 *.sqlite3-*

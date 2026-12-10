@@ -24,6 +24,10 @@ if ($request.operation -eq 'list') {
         }
     }
     ConvertTo-Json -InputObject $rows -Depth 5 -Compress
+} elseif ($request.operation -eq 'discover') {
+    # Read-only listing for the task picker; tasks this identity cannot read are skipped.
+    $rows = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Select-Object -First 5000 | ForEach-Object { [pscustomobject]@{path=$_.TaskPath; name=$_.TaskName; state=[string]$_.State} })
+    ConvertTo-Json -InputObject @($rows) -Depth 3 -Compress
 } else {
     $task = Find-ExactTask $request.task
     switch ($request.operation) {

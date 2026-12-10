@@ -1,9 +1,9 @@
-import getpass, hashlib, hmac, json, secrets, shutil
+import getpass, hashlib, hmac, json, secrets
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 if not (ROOT/'config.json').exists():
-    shutil.copyfile(ROOT/'config.example.json', ROOT/'config.json')
-    print('Created config.json. Replace sample jobs with your exact Task Scheduler names and paths.')
+    (ROOT/'config.json').write_text(json.dumps({'tasks': []}, indent=2)+'\n', encoding='utf-8')
+    print('Created config.json. Sign in to the dashboard and use Manage tasks to add your jobs.')
 if (ROOT/'auth.json').exists() and input('Replace existing application password? [y/N] ').lower()!='y':
     raise SystemExit('Existing password retained.')
 while True:
