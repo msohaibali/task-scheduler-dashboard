@@ -3,6 +3,9 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/msohaibali/task-scheduler-dashboard/security/advisories/new
     about: Please report security issues privately, not as a public issue.
+  - name: Ask a question
+    url: https://github.com/msohaibali/task-scheduler-dashboard/discussions
+    about: Questions about setup or usage, and ideas you want to discuss first.
   - name: Read the documentation
     url: https://github.com/msohaibali/task-scheduler-dashboard#readme
     about: Setup, configuration, troubleshooting and the API reference.

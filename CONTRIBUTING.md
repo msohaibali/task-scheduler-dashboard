@@ -5,6 +5,7 @@ Thanks for helping improve Task Scheduler Dashboard. Bug reports, fixes, documen
 ## Before you start
 
 - **Security issues:** do not open a public issue. Follow [SECURITY.md](SECURITY.md).
+- **Questions and early ideas:** ask in [GitHub Discussions](https://github.com/msohaibali/task-scheduler-dashboard/discussions).
 - **Bugs and ideas:** search the [existing issues](https://github.com/msohaibali/task-scheduler-dashboard/issues) first, then open one with the matching template.
 - **Larger changes:** open an issue to discuss the approach before writing code, so your time isn't wasted on a direction that won't be merged.
 
