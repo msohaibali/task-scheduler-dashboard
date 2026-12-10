@@ -344,6 +344,7 @@ The test suite uses a simulated scheduler, temporary log folders and a temporary
 task-scheduler-dashboard/
 ├── .github/
 │   ├── ISSUE_TEMPLATE/          # Bug report and feature request forms
+│   ├── pull_request_template.md # Pull request checklist
 │   └── workflows/tests.yml      # Windows CI for simulated tests
 ├── assets/                      # README screenshots (sample data)
 ├── static/
@@ -360,6 +361,7 @@ task-scheduler-dashboard/
 ├── config.example.json          # Generic sample configuration
 ├── pyproject.toml               # uv dependency metadata
 ├── uv.lock                      # Pinned dependency versions
+├── CODE_OF_CONDUCT.md           # Contributor Covenant 2.1
 ├── CONTRIBUTING.md              # How to set up, test and submit changes
 ├── LICENSE                      # MIT license
 ├── SECURITY.md                  # Vulnerability reporting policy
