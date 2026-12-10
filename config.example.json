@@ -1,0 +1,31 @@
+{
+  "tasks": [
+    {
+      "id": "daily-report",
+      "label": "Daily Report",
+      "path": "\\",
+      "name": "DailyReport",
+      "allow_stop": false,
+      "allow_schedule_changes": false,
+      "log_path": "C:\\Automation\\DailyReport\\logs"
+    },
+    {
+      "id": "data-sync",
+      "label": "Data Synchronization",
+      "path": "\\Automation\\",
+      "name": "DataSync",
+      "allow_stop": false,
+      "allow_schedule_changes": false,
+      "log_path": "D:\\Automation\\DataSync\\logs"
+    },
+    {
+      "id": "backup",
+      "label": "Database Backup",
+      "path": "\\",
+      "name": "DatabaseBackup",
+      "allow_stop": false,
+      "allow_schedule_changes": false,
+      "log_path": ""
+    }
+  ]
+}
