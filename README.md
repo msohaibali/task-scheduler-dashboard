@@ -39,6 +39,7 @@ The project is designed for automation engineers, RPA developers and system admi
 | Feature | Description |
 | --- | --- |
 | Task inventory | Display only configured tasks, identified by exact Task Scheduler path and name. |
+| Task management | Add, edit and remove dashboard tasks in the browser by picking them from Windows Task Scheduler. Every change requires the password. |
 | Manual execution | Trigger the existing task without changing its schedule. |
 | Status monitoring | View state, last run, last reported result and next scheduled run; refresh every 15 seconds. |
 | Optional task controls | Stop, enable or disable individual tasks when explicitly permitted in configuration. |
@@ -102,18 +103,9 @@ This creates `.venv` and resolves the dependencies from `pyproject.toml`. If a l
 uv run python configure.py
 ```
 
-Setup copies `config.example.json` to `config.json` if missing and prompts for an application password (14–256 characters). A salted password hash is saved in `auth.json`; no plaintext password is stored. Running setup again preserves your existing configuration and asks before resetting the password.
+Setup creates an empty `config.json` if missing and prompts for an application password (14–256 characters). A salted password hash is saved in `auth.json`; no plaintext password is stored. Running setup again preserves your existing configuration and asks before resetting the password.
 
-### 5. Configure your tasks
-
-```powershell
-Get-ScheduledTask | Select-Object TaskPath, TaskName, State
-notepad config.json
-```
-
-Replace the sample entries with your actual task names and paths. See [Configuration](#configuration) for the complete format.
-
-### 6. Start the application
+### 5. Start the application
 
 ```powershell
 uv run python app.py
@@ -123,7 +115,18 @@ On the same Windows machine, open **<http://127.0.0.1:8765>** and sign in. You c
 
 Keep the process running. Press `Ctrl+C` in PowerShell to stop the dashboard; the original scheduled jobs continue under Windows. The app does not install a Windows service or automatically start at boot. If a persistent process is needed, use your organization's approved service-management process and a dedicated identity.
 
+### 6. Add your tasks
+
+1. Select **Manage tasks**, then **+ Add task**.
+2. Select **Browse Windows tasks**, search for your job and choose **Select**. The task path and name are filled in, and a label is suggested.
+3. Optionally enter the job's log folder, and allow **Stop** or **Enable/Disable**.
+4. Enter your password and select **Save task**.
+
+The task appears on the dashboard immediately, with no restart. To configure tasks by editing a file instead, see [Configuration](#configuration).
+
 ## Configuration
+
+The simplest way to configure tasks is **Manage tasks** in the dashboard (see [Managing tasks](#managing-tasks)). The dashboard stores them in `config.json`, which you can also edit by hand, for example to prepare an installation in advance.
 
 The complete example below contains three tasks. The first two have execution logs; the third has no configured logs.
 
@@ -173,7 +176,7 @@ The complete example below contains three tasks. The first two have execution lo
 | `allow_schedule_changes` | boolean | No | Defaults to `false`. Enables Enable/Disable controls only; does not edit triggers, timing or arguments. |
 | `log_path` | string or null | No | Absolute local filesystem folder containing `.log` files. Empty, omitted or `null` disables log viewing. |
 
-Configure between 1 and 50 tasks. Duplicate IDs and duplicate task path/name combinations are rejected. Wildcards in task names and scheduler paths are not allowed. The application does not automatically enumerate every task to expose it in the dashboard.
+Configure up to 50 tasks; an empty list is valid. Duplicate IDs and duplicate task path/name combinations are rejected. Wildcards in task names and scheduler paths are not allowed. The dashboard shows only configured tasks. The full list of Windows tasks is shown only in the **Browse Windows tasks** picker, to a signed-in operator.
 
 ### Task Scheduler path versus log path
 
@@ -190,9 +193,24 @@ Configure between 1 and 50 tasks. Duplicate IDs and duplicate task path/name com
 
 Earlier installations can still use `log_dir` as a compatibility alias when `log_path` is absent. Explicit `log_path` takes precedence, including an empty string or `null`. Prefer the new key for all new configurations. UNC paths and relative paths are not supported on Windows. A missing or inaccessible folder produces a message when Logs is opened; it does not prevent task monitoring.
 
-Changes to `config.json` require an application restart. Validate JSON syntax with `uv run python -m json.tool config.json` if needed. Do not paste real task configuration into public issue reports.
+Changes made in **Manage tasks** apply immediately. Each change re-reads `config.json` first, so edits made by hand are kept. Edits made only by hand take effect after an application restart. Validate JSON syntax with `uv run python -m json.tool config.json` if needed. Do not paste real task configuration into public issue reports.
 
 ## Using the dashboard
+
+### Managing tasks
+
+Select **Manage tasks** to see the configured tasks with their Windows path, log folder and permissions.
+
+- **+ Add task** opens a form. **Browse Windows tasks** lists the tasks that the application's Windows account can see, with Microsoft's built-in tasks hidden by default. You can also type the full path, for example `\Automation\DataSync`.
+- **Edit** changes the label, log folder, permissions or the Windows task. The task ID never changes, so the activity history stays linked.
+- **Remove** takes the task off the dashboard after you confirm with your password. The task in Windows Task Scheduler is not changed or deleted.
+
+Every save or removal requires the application password. On save, the dashboard checks the following:
+- the task exists in Windows Task Scheduler
+- the log folder, if entered, exists
+- the task isn't already on the dashboard.
+
+Changes are written to `config.json` and recorded in the activity panel.
 
 ### Task operations
 
@@ -227,14 +245,30 @@ These are local application endpoints, not a public API. Interactive Swagger/Ope
 | GET | `/api/tasks/{task_id}/logs` | List approved log files. |
 | GET | `/api/tasks/{task_id}/logs/content?name=example.log` | Read one approved log file. |
 | GET | `/api/audit` | Retrieve latest 100 audit entries. |
+| GET | `/api/config/tasks` | Configured tasks including log folders, for **Manage tasks**. |
+| GET | `/api/windows-tasks` | Tasks visible in Windows Task Scheduler (`path`, `name`, `state`), for the picker. |
+| POST | `/api/config/tasks` | Add a task: `{ "password": "…", "task": { "label", "path", "name", "log_path", "allow_stop", "allow_schedule_changes" } }`. |
+| PUT | `/api/config/tasks/{task_id}` | Replace a task's settings; same body as POST. |
+| DELETE | `/api/config/tasks/{task_id}` | Remove a task from the dashboard: `{ "password": "…" }`. |
 
-Common response codes: `401` not authenticated, `403` operation or request not permitted, `404` unknown task or unavailable log filename, `409` task operation not confirmed or duplicate request, `429` login rate limited, `503` backend or folder unavailable. The application deliberately does not accept arbitrary scripts, shell commands, task names or filesystem paths from the browser.
+Common response codes:
+
+- `401`: not authenticated.
+- `403`: operation or request not permitted, or incorrect password on a configuration change.
+- `404`: unknown task or unavailable log filename.
+- `409`: task operation not confirmed, duplicate request, task already configured, or the 50-task limit.
+- `422`: invalid input, task not found in Windows, or missing log folder.
+- `429`: sign-in rate limited.
+- `503`: backend or folder unavailable.
+
+The application never accepts scripts or shell commands from the browser. Task names, paths and log folders are accepted only through the password-confirmed configuration endpoints, and they are validated before they are saved.
 
 ## Security and operational behavior
 
 - **Scope:** local-only by default (see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel)), one operator session at a time, no TLS on loopback, no enterprise SSO/RBAC. Existing authorization and network controls remain in effect.
 - **Permissions:** use only authorized tasks and folders. Protect the installation directory, configuration, auth hash, audit database, scripts, task definitions and log directories (including parent folders) with Windows ACLs. No untrusted identities should be able to modify these locations. File checks are defense in depth, not a sandbox against a hostile local writer.
 - **Authentication:** salted PBKDF2-HMAC-SHA256 (600,000 iterations); random session and CSRF tokens; HTTP-only, SameSite Strict cookie; one-hour session lifetime. Five failed attempts within five minutes block additional login attempts until the window passes. In-memory limits and sessions reset when the process restarts.
+- **Task management:** anyone who signs in **and** re-enters the password can add any task the application's Windows account can see (and then run it), and can point a log folder at any local folder to read its `.log` files. Treat the password accordingly, especially when using the Cloudflare tunnel. Every change and every task-list lookup is recorded in the activity panel.
 - **Task execution:** runs under the task's existing configured account and settings. A 15-second application cooldown and Windows' existing `IgnoreNew` policy help avoid duplicate requests. This is not a distributed lock or a guarantee that a business operation is idempotent.
 - **Logs:** authenticated, read-only, exact filename filtering, no recursive traversal or arbitrary filesystem path requests. Log contents may contain secrets or personal data; configure only appropriate folders and protect audit records and terminal output.
 - **Diagnostics:** errors returned to the browser are intentionally limited. PowerShell failure details may appear in the local application terminal for authorized debugging. Do not publish raw diagnostic output without redacting sensitive information.
@@ -248,6 +282,8 @@ Common response codes: `401` not authenticated, `403` operation or request not p
 | Python dependency installation fails | Check Python availability and approved package/index connectivity. Run `uv sync` again after resolving the dependency error. |
 | Browser cannot open dashboard | Verify the process is running and use `http://127.0.0.1:8765` on the same machine. Check terminal for port conflicts. |
 | Task unavailable | Check exact `name`, `path`, Task Scheduler service and process permissions. |
+| "Task not found in Windows Task Scheduler" when saving | Use **Browse Windows tasks** to pick the exact task, or check that the application's Windows account can read it. |
+| "config.json is invalid" when saving | The file was edited by hand and is no longer valid JSON. Fix it (`uv run python -m json.tool config.json` shows the error), then save again. |
 | Run button disabled | Task must be Ready, enabled, and use existing `IgnoreNew` multiple-instance policy. Do not change production scheduling settings solely to satisfy the dashboard. |
 | Windows rejected the request | Review local terminal diagnostic details, PowerShell policy and task permissions. |
 | Logs button missing | Check `log_path` and restart; blank/null/omitted means disabled. |
@@ -288,7 +324,7 @@ uv sync
 uv run python -m unittest discover -v -s tests
 ```
 
-The test suite uses a simulated scheduler, temporary log folders and a temporary SQLite database. It covers login, CSRF, task allowlists, duplicate-request handling, loopback host restrictions, log authentication and sorting, blocked filesystem paths, UTF-16/large logs, missing folders and optional/legacy log configuration. Tests do not execute real scheduled tasks. The included GitHub Actions workflow runs the simulated suite on Windows; local testing can also run on other platforms. Validate actual PowerShell behavior and permissions on your authorized Windows machine before production use.
+The test suite uses a simulated scheduler, temporary log folders and a temporary SQLite database. It covers login, CSRF, task management (add, edit, remove, password confirmation, validation), task allowlists, duplicate-request handling, loopback host restrictions, log authentication and sorting, blocked filesystem paths, UTF-16/large logs, missing folders and optional/legacy log configuration. Tests do not execute real scheduled tasks. The included GitHub Actions workflow runs the simulated suite on Windows; local testing can also run on other platforms. Validate actual PowerShell behavior and permissions on your authorized Windows machine before production use.
 
 ## Upgrade from an earlier version
 

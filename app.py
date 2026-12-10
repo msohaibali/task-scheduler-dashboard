@@ -16,18 +16,31 @@ LOCK = threading.RLock()
 LOGGER = logging.getLogger("task_dashboard")
 class Login(BaseModel):
     password: str = Field(min_length=1,max_length=256)
+class TaskIn(BaseModel):
+    label: str = Field(max_length=240)
+    path: str = Field(max_length=240)
+    name: str = Field(max_length=240)
+    log_path: str | None = Field(default=None,max_length=1024)
+    allow_stop: bool = False
+    allow_schedule_changes: bool = False
+class TaskChange(Login):
+    task: TaskIn
 
-def load_tasks(path):
-    entries=json.loads(path.read_text(encoding='utf-8-sig'))['tasks']
-    if not isinstance(entries,list) or not 1<=len(entries)<=50: raise ValueError('Configure 1–50 tasks.')
+class ConflictError(ValueError):
+    """Duplicate task or task limit reached (HTTP 409); other ValueErrors are invalid input."""
+
+def normalize_tasks(entries):
+    if not isinstance(entries,list): raise ValueError('tasks must be a list.')
+    if len(entries)>50: raise ConflictError('Configure at most 50 tasks.')
     result={}; identities=set()
     for t in entries:
         i=t['id']; n=t['name']; p=t['path']; label=t['label']
-        if not isinstance(i,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}',i) or i in result: raise ValueError('Invalid or duplicate task ID.')
+        if not isinstance(i,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}',i): raise ValueError('Invalid task ID.')
+        if i in result: raise ConflictError('Duplicate task ID.')
         if not all(isinstance(v,str) and 0<len(v)<=240 and not any(ord(c)<32 for c in v) for v in (n,p,label)): raise ValueError('Invalid task metadata.')
         if any(c in n+p for c in '*?[]') or '\\' in n or '/' in n+p or not p.startswith('\\') or not p.endswith('\\'): raise ValueError('Use exact task name and path; no wildcards.')
         identity=(p.casefold(),n.casefold())
-        if identity in identities: raise ValueError('Duplicate task path/name.')
+        if identity in identities: raise ConflictError('This task is already on the dashboard.')
         identities.add(identity)
         flags={k:t.get(k,False) for k in ('allow_stop','allow_schedule_changes')}
         if any(type(v) is not bool for v in flags.values()): raise ValueError('Permission flags must be booleans.')
@@ -41,6 +54,20 @@ def load_tasks(path):
         result[i]={'id':i,'name':n,'path':p,'label':label,**flags}
         if log_dir: result[i]['log_path']=log_dir
     return result
+
+def load_tasks(path):
+    return normalize_tasks(json.loads(path.read_text(encoding='utf-8-sig'))['tasks'])
+
+def save_tasks(path,tasks):
+    tmp=path.with_name(path.name+'.tmp')
+    tmp.write_text(json.dumps({'tasks':list(tasks.values())},indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+    os.replace(tmp,path)  # atomic: readers see the old or the new file, never half of one
+
+def make_id(label,taken):
+    base=re.sub(r'[^a-z0-9]+','-',label.lower()).strip('-')[:44].strip('-') or 'task'
+    candidate,n=base,2
+    while candidate in taken: candidate,n=f'{base}-{n}',n+1
+    return candidate
 
 def powershell(payload):
     if os.name!='nt': raise RuntimeError('Windows Task Scheduler is only available on Windows.')
@@ -107,7 +134,7 @@ def read_log(folder,name):
     except (OSError,ValueError,OverflowError):
         raise HTTPException(503,'Log file could not be read. It may be locked by the running job.')
 
-def create_app(tasks,auth,db_path,backend=powershell,public_host=None):
+def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_path=None):
     # Opt-in: one extra HTTPS hostname (e.g. a Cloudflare tunnel) that may reach the app.
     public_host=(public_host or '').strip().lower()
     if public_host and not re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+',public_host):
@@ -147,16 +174,20 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None):
             return s
     @app.get('/')
     def index(): return FileResponse(ROOT/'static'/'index.html')
+    def check_password(password):
+        # Caller holds LOCK. Shared by sign-in and task changes so both count toward one rate limit.
+        now=time.monotonic()
+        failures[:]=[v for v in failures if now-v<300]
+        if len(failures)>=5: raise HTTPException(429,'Too many attempts. Try again in 5 minutes.')
+        actual=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(auth['salt']),600000).hex()
+        if hmac.compare_digest(actual,auth['hash']): failures.clear(); return True
+        failures.append(now); return False
     @app.post('/api/login')
     def login(data:Login):
         now=time.monotonic()
         with LOCK:
-            failures[:]=[v for v in failures if now-v<300]
-            if len(failures)>=5: raise HTTPException(429,'Too many attempts. Try again in 5 minutes.')
-            actual=hashlib.pbkdf2_hmac('sha256',data.password.encode(),bytes.fromhex(auth['salt']),600000).hex()
-            if not hmac.compare_digest(actual,auth['hash']):
-                failures.append(now); audit('-','login','denied'); raise HTTPException(401,'Invalid password.')
-            failures.clear()
+            if not check_password(data.password):
+                audit('-','login','denied'); raise HTTPException(401,'Invalid password.')
             for key in list(sessions):
                 if sessions[key]['expires']<=now: sessions.pop(key)
             sessions.clear() # single operator session
@@ -226,6 +257,68 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None):
         with database() as db:
             db.row_factory=sqlite3.Row
             return {'entries':[dict(r) for r in db.execute('SELECT ts,task,action,result FROM audit ORDER BY id DESC LIMIT 100')]}
+    if config_path is not None:
+        def apply_change(request,password,task_id,action,mutate):
+            session(request,True)
+            with LOCK:
+                if not check_password(password):
+                    audit(task_id,action,'denied: incorrect password'); raise HTTPException(403,'Incorrect password.')
+                try: current=load_tasks(config_path)
+                except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                    raise HTTPException(422,'config.json is invalid; fix the file and retry.')
+                entries=list(current.values())
+                entry=mutate(entries,current)
+                try: new=normalize_tasks(entries)
+                except ConflictError as e: raise HTTPException(409,str(e))
+                except (ValueError,KeyError,TypeError) as e: raise HTTPException(422,str(e))
+                saved=new[entry['id']] if entry else None
+                if saved:
+                    if saved.get('log_path') and not Path(saved['log_path']).is_dir():
+                        raise HTTPException(422,'Log folder does not exist or is not accessible.')
+                    try: rows=backend({'operation':'list','tasks':[public_task(saved)]})
+                    except RuntimeError as e: raise HTTPException(503,str(e))
+                    if not isinstance(rows,list) or not rows or rows[0].get('state')=='Unavailable':
+                        raise HTTPException(422,'Task not found in Windows Task Scheduler or access denied.')
+                save_tasks(config_path,new); tasks.clear(); tasks.update(new)
+                audit(saved['id'] if saved else task_id,action,'saved')
+                return saved
+        def index_of(entries,task_id):
+            i=next((n for n,t in enumerate(entries) if t['id']==task_id),None)
+            if i is None: raise HTTPException(404,'Unknown task.')
+            return i
+        @app.get('/api/config/tasks')
+        def config_tasks(request:Request):
+            session(request)
+            with LOCK: return {'tasks':list(tasks.values())}
+        @app.get('/api/windows-tasks')
+        def windows_tasks(request:Request):
+            session(request)
+            try:
+                with LOCK: rows=backend({'operation':'discover'})
+            except RuntimeError as e: raise HTTPException(503,str(e))
+            if not isinstance(rows,list): raise HTTPException(503,'Unexpected scheduler response.')
+            rows=sorted(({k:str(r.get(k) or '') for k in ('path','name','state')} for r in rows if isinstance(r,dict)),key=lambda r:(r['path'].casefold(),r['name'].casefold()))[:5000]
+            audit('-','discover',f'listed {len(rows)} tasks')
+            return {'tasks':rows}
+        @app.post('/api/config/tasks',status_code=201)
+        def add_task(data:TaskChange,request:Request):
+            def mutate(entries,current):
+                entry={'id':make_id(data.task.label,set(current)),**data.task.model_dump()}
+                entries.append(entry); return entry
+            return apply_change(request,data.password,'-','config-add',mutate)
+        @app.put('/api/config/tasks/{task_id}')
+        def edit_task(task_id:str,data:TaskChange,request:Request):
+            def mutate(entries,current):
+                entry={'id':task_id,**data.task.model_dump()}
+                entries[index_of(entries,task_id)]=entry; return entry
+            return apply_change(request,data.password,task_id,'config-edit',mutate)
+        @app.delete('/api/config/tasks/{task_id}')
+        def delete_task(task_id:str,data:Login,request:Request):
+            def mutate(entries,current):
+                entries.pop(index_of(entries,task_id)); return None
+            apply_change(request,data.password,task_id,'config-delete',mutate)
+            pending.pop(task_id,None)
+            return {'deleted':task_id}
     app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
     return app
 
@@ -233,6 +326,6 @@ if __name__=='__main__':
     import uvicorn
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if os.name!='nt': sys.exit('Run on an authorized Windows machine.')
-    if not (ROOT/'config.json').exists() or not (ROOT/'auth.json').exists(): sys.exit('Run uv run python configure.py and edit config.json first.')
-    app=create_app(load_tasks(ROOT/'config.json'),json.loads((ROOT/'auth.json').read_text(encoding='utf-8')),ROOT/'audit.sqlite3',public_host=os.environ.get('TASK_DASHBOARD_PUBLIC_HOST'))
+    if not (ROOT/'config.json').exists() or not (ROOT/'auth.json').exists(): sys.exit('Run uv run python configure.py first.')
+    app=create_app(load_tasks(ROOT/'config.json'),json.loads((ROOT/'auth.json').read_text(encoding='utf-8')),ROOT/'audit.sqlite3',public_host=os.environ.get('TASK_DASHBOARD_PUBLIC_HOST'),config_path=ROOT/'config.json')
     uvicorn.run(app,host='127.0.0.1',port=8765,workers=1,proxy_headers=False)
