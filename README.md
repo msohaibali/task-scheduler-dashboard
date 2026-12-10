@@ -1,10 +1,16 @@
 # Task Scheduler Dashboard
 
 [![Tests](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml/badge.svg)](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/msohaibali/task-scheduler-dashboard)](https://github.com/msohaibali/task-scheduler-dashboard/releases)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fmsohaibali%2Ftask-scheduler-dashboard%2Fmain%2Fpyproject.toml)](pyproject.toml)
+[![License](https://img.shields.io/github/license/msohaibali/task-scheduler-dashboard)](LICENSE)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+![Platform](https://img.shields.io/badge/platform-windows-0078D6?logo=windows)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-msohaibali-0A66C2?logo=linkedin)](https://www.linkedin.com/in/msohaibali)
 
 A lightweight, self-hosted web dashboard for monitoring and managing selected **Windows Task Scheduler** jobs and reading their execution logs.
 
-**Created by Sohaib · v1.2.0 · Python / FastAPI · JavaScript · SQLite · MIT**
+**Created by Sohaib**
 
 The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It is not a replacement for Windows Task Scheduler and does not require Azure, a database server, Node.js or a frontend build step.
 
