@@ -6,6 +6,8 @@
 [![License](https://img.shields.io/github/license/msohaibali/task-scheduler-dashboard)](LICENSE)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 ![Platform](https://img.shields.io/badge/platform-windows-0078D6?logo=windows)
+[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-msohaibali-0A66C2?logo=linkedin)](https://www.linkedin.com/in/msohaibali)
 
 A lightweight, self-hosted web dashboard for monitoring and managing selected **Windows Task Scheduler** jobs and reading their execution logs.
