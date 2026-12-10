@@ -44,7 +44,7 @@ class TestApp(unittest.TestCase):
         self.assertEqual(self.c.get('/api/tasks/unknown/logs').status_code,404)
     def test_log_content_and_restricted_paths(self):
         self.login();value='<script>alert(1)</script>\nArabic: مرحبا'
-        (self.logs/'run 1.log').write_text(value,encoding='utf-8')
+        (self.logs/'run 1.log').write_bytes(value.encode('utf-8'))
         outside=self.logs.parent/'outside.log';outside.write_text('secret')
         (self.logs/'hidden.txt').write_text('secret')
         (self.logs/'nested').mkdir();(self.logs/'nested'/'deep.log').write_text('secret')

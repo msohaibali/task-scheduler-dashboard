@@ -1,5 +1,7 @@
 # Task Scheduler Dashboard
 
+[![Tests](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml/badge.svg)](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml)
+
 A lightweight, self-hosted web dashboard for monitoring and managing selected **Windows Task Scheduler** jobs and reading their execution logs.
 
 **Created by Sohaib · v1.2.0 · Python / FastAPI · JavaScript · SQLite · MIT**
