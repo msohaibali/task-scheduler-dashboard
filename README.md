@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml/badge.svg)](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/msohaibali/task-scheduler-dashboard)](https://github.com/msohaibali/task-scheduler-dashboard/releases)
+[![Downloads](https://img.shields.io/github/downloads/msohaibali/task-scheduler-dashboard/total)](https://github.com/msohaibali/task-scheduler-dashboard/releases)
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fmsohaibali%2Ftask-scheduler-dashboard%2Fmain%2Fpyproject.toml)](pyproject.toml)
 [![License](https://img.shields.io/github/license/msohaibali/task-scheduler-dashboard)](LICENSE)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
