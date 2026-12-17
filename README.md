@@ -228,6 +228,8 @@ $env:TASK_DASHBOARD_ALLOW_CREATE = '1'
 uv run python app.py
 ```
 
+![Create a new Windows task form with a weekly NightlyBackup schedule, filled in with sample data](assets/create-task.png)
+
 **Manage tasks** then shows **+ Create new task**. Fill in:
 
 | Field | Notes |
