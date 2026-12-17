@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from typing import Literal
 from pydantic import BaseModel, Field
 ROOT = Path(__file__).resolve().parent
 HOSTS = ('127.0.0.1:8765','localhost:8765')
@@ -14,6 +15,8 @@ SESSION_TTL = 3600
 MAX_LOG_BYTES = 1024 * 1024
 LOCK = threading.RLock()
 LOGGER = logging.getLogger("task_dashboard")
+CREATE_PATH = '\\TaskDashboard\\'  # tasks made from the dashboard live in their own folder
+DAYS = ('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')
 class Login(BaseModel):
     password: str = Field(min_length=1,max_length=256)
 class TaskIn(BaseModel):
@@ -25,6 +28,36 @@ class TaskIn(BaseModel):
     allow_schedule_changes: bool = False
 class TaskChange(Login):
     task: TaskIn
+class NewTask(BaseModel):
+    label: str = Field(max_length=240)
+    name: str = Field(max_length=200)
+    program: str = Field(max_length=260)
+    arguments: str = Field(default='',max_length=1024)
+    working_dir: str | None = Field(default=None,max_length=260)
+    trigger: Literal['once','daily','weekly','logon','startup']
+    start: str | None = Field(default=None,max_length=16)
+    days: list[Literal[DAYS]] = Field(default=[],max_length=7)
+    repeat_minutes: int | None = Field(default=None,ge=1,le=1439)
+    log_path: str | None = Field(default=None,max_length=1024)
+    allow_stop: bool = False
+    allow_schedule_changes: bool = False
+class NewTaskChange(Login):
+    task: NewTask
+
+def new_task_problem(t):
+    """Returns a message for the first invalid field of a task to create, or None."""
+    local=r'[A-Za-z]:\\[^<>"|?*:\x00-\x1f]*'
+    if not t.name or t.name!=t.name.strip() or re.search(r'[\\/:*?"<>|\[\]\x00-\x1f]',t.name): return 'Enter a task name without \\ / : * ? " < > | [ ].'
+    if not re.fullmatch(local,t.program) or t.program.endswith('\\'): return 'Program must be a full path, for example C:\\Scripts\\job.bat.'
+    if any(ord(c)<32 for c in t.arguments): return 'Arguments cannot contain line breaks.'
+    if t.working_dir and not re.fullmatch(local,t.working_dir): return 'Start-in folder must be a full path, for example C:\\Scripts.'
+    timed=t.trigger in ('once','daily','weekly')
+    if timed:
+        try: datetime.strptime(t.start or '','%Y-%m-%dT%H:%M')
+        except ValueError: return 'Choose a start date and time.'
+    if t.trigger=='weekly' and not t.days: return 'Pick at least one day of the week.'
+    if t.repeat_minutes and not timed: return 'Repeat is only available for Once, Daily and Weekly schedules.'
+    return None
 
 class ConflictError(ValueError):
     """Duplicate task or task limit reached (HTTP 409); other ValueErrors are invalid input."""
@@ -78,7 +111,7 @@ def powershell(payload):
     except subprocess.TimeoutExpired as exc: raise RuntimeError('Scheduler request timed out; check actual task state before retrying.') from exc
     if proc.returncode:
         LOGGER.warning("PowerShell request failed (exit %s): %s", proc.returncode, proc.stderr[:4000].strip())
-        known=['Task is not ready or is already running.','Manual run requires existing IgnoreNew multiple-instance policy for duplicate protection.','Task is not running.','Stop running task before disabling.','Configured task not found or access denied.']
+        known=['Task is not ready or is already running.','Manual run requires existing IgnoreNew multiple-instance policy for duplicate protection.','Task is not running.','Stop running task before disabling.','Configured task not found or access denied.','A task with this name already exists in Windows Task Scheduler.','Windows refused to create the task.']
         raise RuntimeError(next((m for m in known if m in proc.stderr),'Windows rejected the request. Check task permissions, PowerShell policy and Task Scheduler.'))
     try: return json.loads(proc.stdout)
     except ValueError as exc: raise RuntimeError('Unexpected scheduler response; verify actual task state.') from exc
@@ -134,7 +167,7 @@ def read_log(folder,name):
     except (OSError,ValueError,OverflowError):
         raise HTTPException(503,'Log file could not be read. It may be locked by the running job.')
 
-def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_path=None):
+def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_path=None,allow_create=False):
     # Opt-in: one extra HTTPS hostname (e.g. a Cloudflare tunnel) that may reach the app.
     public_host=(public_host or '').strip().lower()
     if public_host and not re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+',public_host):
@@ -258,7 +291,7 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_pat
             db.row_factory=sqlite3.Row
             return {'entries':[dict(r) for r in db.execute('SELECT ts,task,action,result FROM audit ORDER BY id DESC LIMIT 100')]}
     if config_path is not None:
-        def apply_change(request,password,task_id,action,mutate):
+        def apply_change(request,password,task_id,action,mutate,register=None):
             session(request,True)
             with LOCK:
                 if not check_password(password):
@@ -275,6 +308,7 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_pat
                 if saved:
                     if saved.get('log_path') and not Path(saved['log_path']).is_dir():
                         raise HTTPException(422,'Log folder does not exist or is not accessible.')
+                    if register: register(saved)
                     try: rows=backend({'operation':'list','tasks':[public_task(saved)]})
                     except RuntimeError as e: raise HTTPException(503,str(e))
                     if not isinstance(rows,list) or not rows or rows[0].get('state')=='Unavailable':
@@ -289,7 +323,7 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_pat
         @app.get('/api/config/tasks')
         def config_tasks(request:Request):
             session(request)
-            with LOCK: return {'tasks':list(tasks.values())}
+            with LOCK: return {'tasks':list(tasks.values()),'can_create':allow_create}
         @app.get('/api/windows-tasks')
         def windows_tasks(request:Request):
             session(request)
@@ -300,6 +334,22 @@ def create_app(tasks,auth,db_path,backend=powershell,public_host=None,config_pat
             rows=sorted(({k:str(r.get(k) or '') for k in ('path','name','state')} for r in rows if isinstance(r,dict)),key=lambda r:(r['path'].casefold(),r['name'].casefold()))[:5000]
             audit('-','discover',f'listed {len(rows)} tasks')
             return {'tasks':rows}
+        @app.post('/api/windows-tasks',status_code=201)
+        def create_windows_task(data:NewTaskChange,request:Request):
+            session(request,True)
+            if not allow_create: raise HTTPException(403,'Creating tasks is turned off. Set TASK_DASHBOARD_ALLOW_CREATE=1 and restart the dashboard.')
+            t=data.task; problem=new_task_problem(t)
+            if problem: raise HTTPException(422,problem)
+            timed=t.trigger in ('once','daily','weekly')
+            spec={'program':t.program,'arguments':t.arguments,'working_dir':t.working_dir or None,'trigger':t.trigger,'start':t.start if timed else None,'days':list(t.days) if t.trigger=='weekly' else [],'repeat_minutes':t.repeat_minutes}
+            def mutate(entries,current):
+                entry={'id':make_id(t.label or t.name,set(current)),'label':t.label or t.name,'path':CREATE_PATH,'name':t.name,'log_path':t.log_path,'allow_stop':t.allow_stop,'allow_schedule_changes':t.allow_schedule_changes}
+                entries.append(entry); return entry
+            def register(saved):
+                try: backend({'operation':'create','task':public_task(saved),'spec':spec})
+                except RuntimeError as e:
+                    audit(saved['id'],'task-create','not created: '+str(e)); raise HTTPException(409,str(e))
+            return apply_change(request,data.password,'-','task-create',mutate,register)
         @app.post('/api/config/tasks',status_code=201)
         def add_task(data:TaskChange,request:Request):
             def mutate(entries,current):
@@ -327,5 +377,5 @@ if __name__=='__main__':
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if os.name!='nt': sys.exit('Run on an authorized Windows machine.')
     if not (ROOT/'config.json').exists() or not (ROOT/'auth.json').exists(): sys.exit('Run uv run python configure.py first.')
-    app=create_app(load_tasks(ROOT/'config.json'),json.loads((ROOT/'auth.json').read_text(encoding='utf-8')),ROOT/'audit.sqlite3',public_host=os.environ.get('TASK_DASHBOARD_PUBLIC_HOST'),config_path=ROOT/'config.json')
+    app=create_app(load_tasks(ROOT/'config.json'),json.loads((ROOT/'auth.json').read_text(encoding='utf-8')),ROOT/'audit.sqlite3',public_host=os.environ.get('TASK_DASHBOARD_PUBLIC_HOST'),config_path=ROOT/'config.json',allow_create=os.environ.get('TASK_DASHBOARD_ALLOW_CREATE')=='1')
     uvicorn.run(app,host='127.0.0.1',port=8765,workers=1,proxy_headers=False)

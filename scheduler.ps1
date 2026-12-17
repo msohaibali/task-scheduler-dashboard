@@ -28,6 +28,43 @@ if ($request.operation -eq 'list') {
     # Read-only listing for the task picker; tasks this identity cannot read are skipped.
     $rows = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Select-Object -First 5000 | ForEach-Object { [pscustomobject]@{path=$_.TaskPath; name=$_.TaskName; state=[string]$_.State} })
     ConvertTo-Json -InputObject @($rows) -Depth 3 -Compress
+} elseif ($request.operation -eq 'create') {
+    # Values arrive as data from JSON and are passed as parameters, never evaluated as script.
+    $item = $request.task; $spec = $request.spec
+    $existing = @(Get-ScheduledTask -TaskName $item.name -TaskPath $item.path -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -ieq $item.name -and $_.TaskPath -ieq $item.path })
+    if ($existing.Count -gt 0) { throw 'A task with this name already exists in Windows Task Scheduler.' }
+    $actionArgs = @{ Execute = $spec.program }
+    if ($spec.arguments) { $actionArgs.Argument = $spec.arguments }
+    if ($spec.working_dir) { $actionArgs.WorkingDirectory = $spec.working_dir }
+    $action = New-ScheduledTaskAction @actionArgs
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if ($spec.start) { $at = [datetime]::ParseExact($spec.start, 'yyyy-MM-ddTHH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+    switch ($spec.trigger) {
+        'once' { $trigger = New-ScheduledTaskTrigger -Once -At $at }
+        'daily' { $trigger = New-ScheduledTaskTrigger -Daily -At $at }
+        'weekly' { $trigger = New-ScheduledTaskTrigger -Weekly -At $at -DaysOfWeek ([string[]]$spec.days) }
+        'logon' { $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user }
+        'startup' { $trigger = New-ScheduledTaskTrigger -AtStartup }
+        default { throw 'Unsupported operation.' }
+    }
+    if ($spec.repeat_minutes) {
+        $interval = New-TimeSpan -Minutes ([int]$spec.repeat_minutes)
+        # Once repeats indefinitely; Daily and Weekly repeat through the rest of each day they run.
+        if ($spec.trigger -eq 'once') { $repeat = New-ScheduledTaskTrigger -Once -At $at -RepetitionInterval $interval }
+        else { $repeat = New-ScheduledTaskTrigger -Once -At $at -RepetitionInterval $interval -RepetitionDuration (New-TimeSpan -Days 1) }
+        $trigger.Repetition = $repeat.Repetition
+    }
+    # Runs as the dashboard's own Windows account; no password is stored. Startup tasks need S4U because nobody is signed in yet.
+    $logon = if ($spec.trigger -eq 'startup') { 'S4U' } else { 'Interactive' }
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType $logon
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew
+    try {
+        Register-ScheduledTask -TaskName $item.name -TaskPath $item.path -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Created by Task Scheduler Dashboard' | Out-Null
+    } catch {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        throw 'Windows refused to create the task. Startup tasks need administrator rights.'
+    }
+    ConvertTo-Json -InputObject @{accepted=$true} -Compress
 } else {
     $task = Find-ExactTask $request.task
     switch ($request.operation) {

@@ -44,6 +44,7 @@ The project is designed for automation engineers, RPA developers and system admi
 | --- | --- |
 | Task inventory | Display only configured tasks, identified by exact Task Scheduler path and name. |
 | Task management | Add, edit and remove dashboard tasks in the browser by picking them from Windows Task Scheduler. Every change requires the password. |
+| Create tasks (opt-in) | Create a new Windows scheduled task from the browser: program, arguments and a Once, Daily, Weekly, sign-in or startup schedule. Off unless `TASK_DASHBOARD_ALLOW_CREATE=1`. |
 | Manual execution | Trigger the existing task without changing its schedule. |
 | Status monitoring | View state, last run, last reported result and next scheduled run; refresh every 15 seconds. |
 | Optional task controls | Stop, enable or disable individual tasks when explicitly permitted in configuration. |
@@ -218,6 +219,27 @@ Every save or removal requires the application password. On save, the dashboard 
 
 Changes are written to `config.json` and recorded in the activity panel.
 
+### Creating a new Windows task
+
+This is off by default, because it lets anyone with the password make Windows run a program. To turn it on, set the variable in the same PowerShell window before starting the app:
+
+```powershell
+$env:TASK_DASHBOARD_ALLOW_CREATE = '1'
+uv run python app.py
+```
+
+**Manage tasks** then shows **+ Create new task**. Fill in:
+
+| Field | Notes |
+| --- | --- |
+| Task name | Saved as `\TaskDashboard\<name>`. No `\ / : * ? " < > \| [ ]`. |
+| Program | Full local path, for example `C:\Scripts\backup.bat`. |
+| Arguments, Start in | Optional. |
+| Schedule | **Once**, **Daily** or **Weekly** at a start time, **When I sign in**, or **At computer startup**. |
+| Repeat every | Optional, 1 to 1439 minutes, for Once, Daily and Weekly. Once repeats indefinitely; Daily and Weekly repeat for the rest of each day they run. |
+
+The task runs as the Windows account running the dashboard, only while that account is signed in (startup tasks use S4U and need an administrator). No password is stored. It uses the `IgnoreNew` policy, so **Run now** works right away. The dashboard refuses a name that already exists, then adds the new task to `config.json`. To change or delete the Windows task later, use Windows Task Scheduler; **Remove** only takes it off the dashboard.
+
 ### Task operations
 
 Sign in and use **Run now** on an enabled, Ready task with `IgnoreNew` configured. Confirm the action. The request is submitted to Windows; this is not a guarantee that the task completed successfully. Refresh the status or inspect the original Windows task history. Stop and Enable/Disable appear only if the respective flags are enabled.
@@ -253,6 +275,7 @@ These are local application endpoints, not a public API. Interactive Swagger/Ope
 | GET | `/api/audit` | Retrieve latest 100 audit entries. |
 | GET | `/api/config/tasks` | Configured tasks including log folders, for **Manage tasks**. |
 | GET | `/api/windows-tasks` | Tasks visible in Windows Task Scheduler (`path`, `name`, `state`), for the picker. |
+| POST | `/api/windows-tasks` | Create a Windows task (needs `TASK_DASHBOARD_ALLOW_CREATE=1`): `{ "password": "…", "task": { "name", "label", "program", "arguments", "working_dir", "trigger", "start", "days", "repeat_minutes", "log_path", "allow_stop", "allow_schedule_changes" } }`. `trigger` is `once`, `daily`, `weekly`, `logon` or `startup`; `start` is local `YYYY-MM-DDTHH:MM`. |
 | POST | `/api/config/tasks` | Add a task: `{ "password": "…", "task": { "label", "path", "name", "log_path", "allow_stop", "allow_schedule_changes" } }`. |
 | PUT | `/api/config/tasks/{task_id}` | Replace a task's settings; same body as POST. |
 | DELETE | `/api/config/tasks/{task_id}` | Remove a task from the dashboard: `{ "password": "…" }`. |
@@ -274,7 +297,7 @@ The application never accepts scripts or shell commands from the browser. Task n
 - **Scope:** local-only by default (see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel)), one operator session at a time, no TLS on loopback, no enterprise SSO/RBAC. Existing authorization and network controls remain in effect.
 - **Permissions:** use only authorized tasks and folders. Protect the installation directory, configuration, auth hash, audit database, scripts, task definitions and log directories (including parent folders) with Windows ACLs. No untrusted identities should be able to modify these locations. File checks are defense in depth, not a sandbox against a hostile local writer.
 - **Authentication:** salted PBKDF2-HMAC-SHA256 (600,000 iterations); random session and CSRF tokens; HTTP-only, SameSite Strict cookie; one-hour session lifetime. Five failed attempts within five minutes block additional login attempts until the window passes. In-memory limits and sessions reset when the process restarts.
-- **Task management:** anyone who signs in **and** re-enters the password can add any task the application's Windows account can see (and then run it), and can point a log folder at any local folder to read its `.log` files. Treat the password accordingly, especially when using the Cloudflare tunnel. Every change and every task-list lookup is recorded in the activity panel.
+- **Task management:** anyone who signs in **and** re-enters the password can add any task the application's Windows account can see (and then run it), and can point a log folder at any local folder to read its `.log` files. Treat the password accordingly, especially when using the Cloudflare tunnel. Every change and every task-list lookup is recorded in the activity panel. With `TASK_DASHBOARD_ALLOW_CREATE=1` the same person can also create a task that runs any program as the dashboard's Windows account; leave it off unless you need it, and never combine it with a public tunnel casually.
 - **Task execution:** runs under the task's existing configured account and settings. A 15-second application cooldown and Windows' existing `IgnoreNew` policy help avoid duplicate requests. This is not a distributed lock or a guarantee that a business operation is idempotent.
 - **Logs:** authenticated, read-only, exact filename filtering, no recursive traversal or arbitrary filesystem path requests. Log contents may contain secrets or personal data; configure only appropriate folders and protect audit records and terminal output.
 - **Diagnostics:** errors returned to the browser are intentionally limited. PowerShell failure details may appear in the local application terminal for authorized debugging. Do not publish raw diagnostic output without redacting sensitive information.
