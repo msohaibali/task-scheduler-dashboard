@@ -28,9 +28,9 @@ let configTasks=[],editingId=null,removingId=null,pickerRows=null;
 function msgRow(text,cols){const tr=el('tr'),td=el('td',text,'empty');td.colSpan=cols;tr.append(td);return tr;}
 function sameTask(a,b){return a.path.toLowerCase()===b.path.toLowerCase()&&a.name.toLowerCase()===b.name.toLowerCase();}
 function perms(t){return [t.allow_stop&&'Stop',t.allow_schedule_changes&&'Enable/Disable'].filter(Boolean).join(', ')||'Run only';}
-function closeManage(){$('manage').hidden=true;closeTaskForm();removingId=null;configTasks=[];$('config-rows').replaceChildren();$('manage-message').textContent='';}
+function closeManage(){$('manage').hidden=true;closeTaskForm();closeCreateForm();removingId=null;configTasks=[];$('config-rows').replaceChildren();$('manage-message').textContent='';}
 function openManage(){$('manage').hidden=false;$('manage').scrollIntoView({block:'start'});loadConfig();}
-async function loadConfig(){$('manage-message').textContent='';try{configTasks=(await api('/api/config/tasks')).tasks;renderConfig();}catch(e){$('manage-message').textContent=e.message;}}
+async function loadConfig(){$('manage-message').textContent='';try{const d=await api('/api/config/tasks');configTasks=d.tasks;$('task-create').hidden=!d.can_create;renderConfig();}catch(e){$('manage-message').textContent=e.message;}}
 function renderConfig(){
   if(!configTasks.length){$('config-rows').replaceChildren(msgRow('No tasks configured yet. Use “+ Add task” to pick one from Windows Task Scheduler.',5));return;}
   $('config-rows').replaceChildren(...configTasks.flatMap(t=>{
@@ -51,7 +51,7 @@ async function removeTask(t,password,err,btn){
   try{await api(`/api/config/tasks/${encodeURIComponent(t.id)}`,'DELETE',{password});removingId=null;if(logTask&&logTask.id===t.id)closeLogs();$('notice').textContent=`Removed “${t.label}” from the dashboard.`;await loadConfig();refresh();}
   catch(e){err.textContent=e.message;btn.disabled=false;}}
 function openTaskForm(t){
-  editingId=t?t.id:null;pickerRows=null;$('task-form').hidden=false;$('picker').hidden=true;
+  closeCreateForm();editingId=t?t.id:null;pickerRows=null;$('task-form').hidden=false;$('picker').hidden=true;
   $('form-title').textContent=t?`Edit “${t.label}”`:'Add task';$('form-save').textContent=t?'Save changes':'Save task';
   $('f-task').value=t?t.path+t.name:'';$('f-label').value=t?t.label:'';$('f-log').value=t&&t.log_path||'';
   $('f-stop').checked=!!(t&&t.allow_stop);$('f-sched').checked=!!(t&&t.allow_schedule_changes);$('f-pass').value='';$('f-err').textContent='';
@@ -85,3 +85,23 @@ $('manage-open').addEventListener('click',openManage);$('manage-close').addEvent
 $('task-add').addEventListener('click',()=>{removingId=null;renderConfig();openTaskForm(null);});$('form-cancel').addEventListener('click',closeTaskForm);
 $('browse').addEventListener('click',()=>{$('picker').hidden=!$('picker').hidden;if(!$('picker').hidden){$('picker-search').value='';$('picker-search').focus();loadPicker();}});
 $('picker-search').addEventListener('input',renderPicker);$('hide-ms').addEventListener('change',renderPicker);$('task-form').addEventListener('submit',saveTask);
+
+function syncTrigger(){const v=$('c-trigger').value,timed=['once','daily','weekly'].includes(v);
+  document.querySelectorAll('.c-timed').forEach(n=>n.hidden=!timed);document.querySelectorAll('.c-weekly').forEach(n=>n.hidden=v!=='weekly');}
+function openCreateForm(){
+  closeTaskForm();removingId=null;renderConfig();$('create-form').reset();$('c-err').textContent='';
+  const d=new Date(Date.now()+3600000);d.setMinutes(0,0,0);$('c-start').value=new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  syncTrigger();$('create-form').hidden=false;$('create-form').scrollIntoView({block:'nearest'});$('c-name').focus();}
+function closeCreateForm(){$('create-form').hidden=true;$('c-pass').value='';$('c-err').textContent='';}
+async function createTask(e){
+  e.preventDefault();const err=m=>{$('c-err').textContent=m;},trigger=$('c-trigger').value,timed=['once','daily','weekly'].includes(trigger);
+  const days=[...document.querySelectorAll('input[name=c-day]:checked')].map(x=>x.value);
+  if(timed&&!$('c-start').value)return err('Choose a start date and time.');
+  if(trigger==='weekly'&&!days.length)return err('Pick at least one day of the week.');
+  const task={name:$('c-name').value.trim(),label:$('c-label').value.trim(),program:$('c-program').value.trim(),arguments:$('c-args').value.trim(),working_dir:$('c-dir').value.trim()||null,trigger,
+    start:timed?$('c-start').value:null,days:trigger==='weekly'?days:[],repeat_minutes:timed&&$('c-repeat').value?Number($('c-repeat').value):null,log_path:$('c-log').value.trim()||null,allow_stop:$('c-stop').checked,allow_schedule_changes:$('c-sched').checked};
+  const btn=$('c-save');btn.disabled=true;err('');
+  try{const saved=await api('/api/windows-tasks','POST',{password:$('c-pass').value,task});$('notice').textContent=`Created “${saved.label}” in Windows Task Scheduler and added it to the dashboard.`;pickerRows=null;closeCreateForm();await loadConfig();refresh();}
+  catch(x){err(x.message);$('c-pass').value='';}
+  finally{btn.disabled=false;}}
+$('task-create').addEventListener('click',openCreateForm);$('c-cancel').addEventListener('click',closeCreateForm);$('c-trigger').addEventListener('change',syncTrigger);$('create-form').addEventListener('submit',createTask);

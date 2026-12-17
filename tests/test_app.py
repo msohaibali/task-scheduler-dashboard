@@ -115,7 +115,7 @@ class TestApp(unittest.TestCase):
         self.assertEqual(make_id('مرحبا',set()),'task')
         self.assertEqual(make_id('!!!',{'task'}),'task-2')
         self.assertLessEqual(len(make_id('x'*100,set())),48)
-    def make_managed(self,backend=None):
+    def make_managed(self,backend=None,allow_create=False):
         self.cfg=Path(self.tmp.name)/'config.json'
         self.cfg.write_text(json.dumps({'tasks':[{'id':'x','name':'Test','path':'\\','label':'Test','log_path':str(self.logs)}]}),encoding='utf-8')
         self.mcalls=[]
@@ -125,7 +125,7 @@ class TestApp(unittest.TestCase):
             if p['operation']=='discover': return [{'path':'\\Microsoft\\','name':'X','state':'Ready'},{'path':'\\Automation\\','name':'InvoiceExport','state':'Ready'},{'path':'\\','name':'DailyReport','state':'Disabled'}]
             return {'accepted':True}
         salt=b'x'*32;auth={'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',b'long-test-password',salt,600000).hex()}
-        c=TestClient(create_app(load_tasks(self.cfg),auth,Path(self.tmp.name)/'m.sqlite3',backend or fake,config_path=self.cfg),base_url='http://127.0.0.1:8765')
+        c=TestClient(create_app(load_tasks(self.cfg),auth,Path(self.tmp.name)/'m.sqlite3',backend or fake,config_path=self.cfg,allow_create=allow_create),base_url='http://127.0.0.1:8765')
         r=c.post('/api/login',json={'password':'long-test-password'},headers={'Origin':'http://127.0.0.1:8765'});self.assertEqual(r.status_code,200)
         self.mh={'Origin':'http://127.0.0.1:8765','X-CSRF-Token':r.json()['csrf']}
         return c
@@ -189,4 +189,40 @@ class TestApp(unittest.TestCase):
         self.assertEqual(len(self.disk()),1)
     def test_manage_disabled_without_config_path(self):
         self.login();self.assertIn(self.c.post('/api/config/tasks',json={},headers=self.headers).status_code,(404,405))
+    def test_create_windows_task(self):
+        c=self.make_managed(allow_create=True)
+        self.assertTrue(c.get('/api/config/tasks').json()['can_create'])
+        new={'label':'Nightly Backup','name':'NightlyBackup','program':'C:\\Scripts\\backup.bat','arguments':'--full "D:\\Data"','working_dir':'C:\\Scripts','trigger':'weekly','start':'2027-01-04T02:30','days':['Monday','Friday'],'repeat_minutes':60,'allow_stop':True}
+        r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':new},headers=self.mh);self.assertEqual(r.status_code,201,r.text)
+        self.assertEqual(r.json()['id'],'nightly-backup');self.assertEqual(r.json()['path'],'\\TaskDashboard\\')
+        sent=next(x for x in self.mcalls if x['operation']=='create')
+        self.assertEqual(sent['task']['name'],'NightlyBackup');self.assertEqual(sent['spec']['days'],['Monday','Friday']);self.assertEqual(sent['spec']['arguments'],'--full "D:\\Data"')
+        self.assertEqual(self.disk()[1]['path'],'\\TaskDashboard\\');self.assertTrue(self.disk()[1]['allow_stop'])
+        self.assertTrue(any(e['action']=='task-create' and e['result']=='saved' for e in c.get('/api/audit').json()['entries']))
+        r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':dict(new,label='',trigger='startup',name='OnBoot',start=None,days=[],repeat_minutes=None)},headers=self.mh)
+        self.assertEqual(r.status_code,201,r.text);self.assertEqual(r.json()['label'],'OnBoot')
+        self.assertEqual(self.mcalls[-2]['spec'],{'program':'C:\\Scripts\\backup.bat','arguments':'--full "D:\\Data"','working_dir':'C:\\Scripts','trigger':'startup','start':None,'days':[],'repeat_minutes':None})
+    def test_create_windows_task_validation(self):
+        c=self.make_managed(allow_create=True);ok={'label':'J','name':'Job','program':'C:\\job.exe','trigger':'daily','start':'2027-01-04T09:00'}
+        for bad in [dict(ok,name='a\\b'),dict(ok,name=' Job'),dict(ok,name='Jo*'),dict(ok,program='job.exe'),dict(ok,program='\\\\server\\share\\x.exe'),dict(ok,program='C:\\x.exe:ads'),dict(ok,working_dir='relative'),
+                    dict(ok,arguments='a\nb'),dict(ok,start=None),dict(ok,start='tomorrow'),dict(ok,trigger='weekly'),dict(ok,trigger='logon',repeat_minutes=5)]:
+            r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':bad},headers=self.mh);self.assertEqual(r.status_code,422,(bad,r.text));self.assertIsInstance(r.json()['detail'],str)
+        for bad in [dict(ok,trigger='hourly'),dict(ok,repeat_minutes=0),dict(ok,days=['Funday'])]:
+            self.assertEqual(c.post('/api/windows-tasks',json={'password':'long-test-password','task':bad},headers=self.mh).status_code,422,bad)
+        self.assertEqual(c.post('/api/windows-tasks',json={'password':'wrong-password','task':ok},headers=self.mh).status_code,403)
+        self.assertEqual(c.post('/api/windows-tasks',json={'password':'long-test-password','task':ok},headers={'Origin':'http://127.0.0.1:8765'}).status_code,403)
+        self.assertFalse(any(x['operation']=='create' for x in self.mcalls));self.assertEqual(len(self.disk()),1)
+    def test_create_windows_task_off_by_default(self):
+        c=self.make_managed();self.assertFalse(c.get('/api/config/tasks').json()['can_create'])
+        r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':{'label':'J','name':'Job','program':'C:\\job.exe','trigger':'logon'}},headers=self.mh)
+        self.assertEqual(r.status_code,403);self.assertIn('TASK_DASHBOARD_ALLOW_CREATE',r.json()['detail'])
+        self.assertFalse(any(x['operation']=='create' for x in self.mcalls));self.assertEqual(len(self.disk()),1)
+    def test_create_windows_task_rejected_by_windows(self):
+        def refuse(p):
+            if p['operation']=='create': raise RuntimeError('A task with this name already exists in Windows Task Scheduler.')
+            return [{'id':t['id'],'state':'Ready'} for t in p.get('tasks',[])]
+        c=self.make_managed(refuse,allow_create=True)
+        r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':{'label':'J','name':'Job','program':'C:\\job.exe','trigger':'logon'}},headers=self.mh)
+        self.assertEqual(r.status_code,409);self.assertIn('already exists',r.json()['detail']);self.assertEqual(len(self.disk()),1)
+        self.assertTrue(any(e['result'].startswith('not created') for e in c.get('/api/audit').json()['entries']))
 if __name__=='__main__':unittest.main()

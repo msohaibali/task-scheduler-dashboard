@@ -6,7 +6,7 @@
 
 .heading .actions{gap:8px}.manage{margin-top:24px}.manage .hint{margin-top:8px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .form{margin-top:18px;border-top:1px solid #e4ebf2;padding-top:18px;display:grid;grid-template-columns:160px minmax(0,1fr);gap:12px 16px;align-items:center;max-width:820px}.form label{font-weight:600;font-size:13px}
-.form input[type=text],.form input[type=password],.picker input[type=search],.confirm input{width:100%;padding:9px 10px;border:1px solid #b9cbd8;border-radius:7px;font:inherit;font-size:13px}
+.form input[type=text],.form input[type=password],.form input[type=datetime-local],.form input[type=number],.form select,.picker input[type=search],.confirm input{width:100%;padding:9px 10px;border:1px solid #b9cbd8;border-radius:7px;font:inherit;font-size:13px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row input{flex:1;min-width:140px}.checks{display:flex;gap:22px;flex-wrap:wrap;font-size:13px}.checks label{font-weight:400;display:flex;gap:6px;align-items:center}
 .form .full{grid-column:1/-1}.form .end{grid-column:2;display:flex;gap:8px;justify-content:flex-end}.err{color:#a34c10;font-size:13px;min-height:18px;grid-column:2;margin:0}.err-inline{color:#a34c10;font-size:13px;margin:0}
 .picker{margin:6px 0 4px;grid-column:1/-1;background:#f8fafc;border:1px solid #dbe4ed;border-radius:10px;padding:14px}.picker .row{margin-bottom:10px}.picker table{margin-top:0;background:white}.picker .list{max-height:260px;overflow:auto}
@@ -14,3 +14,4 @@
 .confirm{background:#fff8ef;border:1px solid #f1d3ad;border-radius:8px;padding:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px}.confirm input{width:auto;padding:7px 9px}
 .empty{text-align:center;color:#657b8d;padding:28px 0}
 @media(max-width:650px){.form{grid-template-columns:1fr}.form .end,.err{grid-column:1}}
+.form>span{font-weight:600;font-size:13px}.form .hint{margin:0}
