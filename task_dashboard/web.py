@@ -6,16 +6,17 @@ import secrets
 import shutil
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents
+from . import agents, mcp_server
 from .auth import MAX_LENGTH, MIN_LENGTH, create_auth_file, new_auth, verify
 from .logs import log_root, read_log, regular_log
 from .models import AgentTokenIn, Login, NewTaskChange, Setup, TaskChange
@@ -42,6 +43,7 @@ def create_app(
     config_path=None,
     allow_create=False,
     auth_path=None,
+    mcp_dash_for=None,
 ):
     # An empty auth dict means no password yet: the browser shows first-run setup.
     auth = auth if auth is not None else {}
@@ -56,7 +58,20 @@ def create_app(
     extra = (public_host,) if public_host else ()
     hosts = HOSTS + extra
     origins = ORIGINS + tuple("https://" + x for x in extra)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # MCP over HTTP at /mcp: one server per permission combination, chosen per request by the agent token.
+    can_create = bool(allow_create and config_path is not None)
+    mcp_servers = mcp_server.http_variants(kind, can_create, **({"dash_for": mcp_dash_for} if mcp_dash_for else {}))
+    mcp_apps = {key: srv.streamable_http_app(streamable_http_path="/mcp", stateless_http=True, json_response=True)
+                for key, srv in mcp_servers.items()}
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with AsyncExitStack() as stack:
+            for srv in mcp_servers.values():
+                await stack.enter_async_context(srv.session_manager.run())
+            yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", *extra]
     )
@@ -571,5 +586,21 @@ def create_app(
             pending.pop(task_id, None)
             return {"deleted": task_id}
 
+    class McpEndpoint:
+        """ASGI endpoint for MCP clients: checks the agent token like every API call, then hands the
+        request to the MCP server whose tools match that token's permissions."""
+
+        async def __call__(self, scope, receive, send):
+            request = Request(scope, receive)
+            try:
+                if agents.bearer(request) is None:
+                    raise HTTPException(401, "Send an agent token: Authorization: Bearer tsd_...")
+                agent = (await run_in_threadpool(session, request))["agent"]
+            except HTTPException as e:
+                await JSONResponse({"detail": e.detail}, status_code=e.status_code)(scope, receive, send)
+                return
+            await mcp_apps[(agent["operate"], bool(agent["create"] and can_create))](scope, receive, send)
+
+    app.add_route("/mcp", McpEndpoint(), methods=["GET", "POST", "DELETE"])
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     return app

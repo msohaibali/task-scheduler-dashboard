@@ -1,7 +1,9 @@
 import hashlib,json,tempfile,unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
+import httpx2
 from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
 from app import create_app,load_tasks
 from task_dashboard.mcp_server import Dashboard,build_server
 
@@ -20,6 +22,7 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
             if p['operation']=='list':return [{'id':t['id'],'state':'Ready','enabled':True,'multiple_instances':'IgnoreNew','last_run':'2026-12-21 09:00:00','last_result':0} for t in p['tasks']]
             if p['operation']=='discover':return [{'path':'\\Jobs\\','name':'Export','state':'Ready'},{'path':'\\Other\\','name':'Cleanup','state':'Disabled'}]
             return {'accepted':True}
+        self.backend=backend
         s=b'x'*32;auth={'salt':s.hex(),'hash':hashlib.pbkdf2_hmac('sha256',PW.encode(),s,600000).hex()}
         self.app=create_app(load_tasks(self.cfg),auth,d/'a.sqlite3',backend,config_path=self.cfg,allow_create=True,public_host='demo.trycloudflare.com')
         self.op=TestClient(self.app,base_url='http://127.0.0.1:8765')
@@ -116,5 +119,57 @@ class TestMcpServer(AgentTestCase):
         for url in ('http://example.com:8765','https://127.0.0.1:8765','http://10.0.0.5:8765'):
             with self.assertRaises(ValueError):Dashboard(url,'tsd_x')
         Dashboard('http://localhost:8765','tsd_x')
+
+
+class TestMcpHttp(AgentTestCase):
+    """MCP over HTTP at /mcp, served by the dashboard itself."""
+    def setUp(self):
+        super().setUp()
+        s=b'x'*32;auth={'salt':s.hex(),'hash':hashlib.pbkdf2_hmac('sha256',PW.encode(),s,600000).hex()}
+        def dash_for(ctx):  # what token_dashboard does, but calling the app in-process
+            h=(ctx.headers or {}).get('authorization','');return self.dash(h[7:])
+        self.app=create_app(load_tasks(self.cfg),auth,Path(self.tmp.name)/'h.sqlite3',self.backend,config_path=self.cfg,allow_create=True,
+                            public_host='demo.trycloudflare.com',mcp_dash_for=dash_for)
+        self.op=TestClient(self.app,base_url='http://127.0.0.1:8765');self.csrf=self.op.post('/api/login',json={'password':PW},headers=ORIGIN).json()['csrf']
+    def http_client(self,token,host='http://127.0.0.1:8765'):
+        headers={'Authorization':f'Bearer {token}'} if token else {}
+        return httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.app),base_url=host,headers=headers)
+    async def mcp(self,token,fn):
+        async with self.app.router.lifespan_context(self.app):
+            async with Client(streamable_http_client('http://127.0.0.1:8765/mcp',http_client=self.http_client(token))) as c:
+                return await fn(c)
+    async def test_tools_follow_token_scopes(self):
+        read_tok,full_tok=self.token('r'),self.token('f',operate=True,create=True)
+        async with self.app.router.lifespan_context(self.app):  # the dashboard starts once, then serves every client
+            tools={}
+            for name,tok in (('read',read_tok),('full',full_tok)):
+                async with Client(streamable_http_client('http://127.0.0.1:8765/mcp',http_client=self.http_client(tok))) as c:
+                    tools[name]={t.name:t for t in (await c.list_tools()).tools}
+        self.assertEqual(set(tools['read']),{'list_tasks','get_task','list_log_files','read_log','recent_activity','list_scheduler_tasks'})
+        self.assertEqual(set(tools['full'])-set(tools['read']),{'run_task','stop_task','enable_task','disable_task','create_task'})
+        self.assertNotIn('ctx',tools['read']['read_log'].input_schema['properties'])  # the per-call context is not a tool argument
+    async def test_calls_act_with_the_callers_token(self):
+        async def work(c):
+            tasks=(await c.call_tool('list_tasks',{})).structured_content['result']
+            log=json.loads((await c.call_tool('read_log',{'task_id':'x','file_name':'run.log'})).content[0].text)
+            run=await c.call_tool('run_task',{'task_id':'x'})
+            made=await c.call_tool('create_task',{'name':'ViaHttp','program':'C:\\job.exe','schedule':'logon'})
+            return tasks,log,run,made
+        tasks,log,run,made=await self.mcp(self.token('http-agent',operate=True,create=True),work)
+        self.assertEqual(tasks[0]['id'],'x');self.assertIn('line 3',log['content']);self.assertFalse(run.is_error,run.content[0].text);self.assertFalse(made.is_error,made.content[0].text)
+        results=[e['result'] for e in self.op.get('/api/audit').json()['entries']]
+        self.assertTrue(any(r.endswith('agent http-agent') and r.startswith('accepted') for r in results))
+        self.assertIn('ViaHttp',[t['name'] for t in json.loads(self.cfg.read_text())['tasks']])
+    async def test_rejects_missing_bad_revoked_and_tunnel_tokens(self):
+        tok=self.token('temp')
+        tid=self.op.get('/api/agent-tokens').json()['tokens'][0]['id']
+        self.op.request('DELETE',f'/api/agent-tokens/{tid}',json={'password':PW},headers={**ORIGIN,'X-CSRF-Token':self.csrf})
+        body={'jsonrpc':'2.0','id':1,'method':'tools/list','params':{}}
+        async with self.app.router.lifespan_context(self.app):
+            for token,host,status in [(None,'http://127.0.0.1:8765',403),  # no token, no Origin: refused by the origin check
+                                      ('tsd_wrong','http://127.0.0.1:8765',401),(tok,'http://127.0.0.1:8765',401),
+                                      (self.token('live'),'https://demo.trycloudflare.com',403)]:
+                r=await self.http_client(token,host).post('/mcp',json=body,headers={'Accept':'application/json, text/event-stream'})
+                self.assertEqual(r.status_code,status,(token,host,r.text))
 
 if __name__=='__main__':unittest.main()

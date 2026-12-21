@@ -16,3 +16,4 @@
 @media(max-width:650px){.form{grid-template-columns:1fr}.form .end,.err{grid-column:1}}
 .form>span{font-weight:600;font-size:13px}.form .hint{margin:0}
 .token-box{margin-top:18px;background:#f5f3ff;border:1px solid #c7d2fe;border-radius:10px;padding:16px}.token-box input{font-family:Consolas,monospace}.token-box pre{background:#142b3e;color:#e1edf6;padding:12px;border-radius:8px;font:12px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 12px}
+.token-box h3{font-size:15px;margin:18px 0 4px}.token-box h3 small{font-weight:400;margin-left:6px}
