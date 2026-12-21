@@ -366,6 +366,8 @@ The script installs dependencies with `uv sync`, turns on lingering for that acc
 
 AI agents such as Claude Desktop, Claude Code and Cursor can use the dashboard through its **MCP server**: check task status, read logs and recent activity, and, if you allow it, run, stop, enable, disable or create tasks.
 
+![AI agents panel with two agent tokens, the new token form, and a newly created example token with its MCP client configuration](assets/ai-agents.png)
+
 **1. Create a token.** Sign in, select **AI agents**, enter a name, choose the permissions and enter your password. Copy the token straight away: it is shown once and stored only as a hash.
 
 | Permission | Tools the agent gets |
