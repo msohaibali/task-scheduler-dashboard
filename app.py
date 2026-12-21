@@ -8,9 +8,6 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 from pydantic import BaseModel, Field
-from dotenv import load_dotenv
-
-load_dotenv()
 
 ROOT = Path(__file__).resolve().parent
 HOSTS = ("127.0.0.1:8765", "localhost:8765")
@@ -744,6 +741,10 @@ def create_app(
 
 if __name__ == "__main__":
     import uvicorn
+    from dotenv import load_dotenv
+
+    # Only when the dashboard is started, so tests and imports never read a local env file.
+    load_dotenv(ROOT / ".env")
 
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"

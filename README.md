@@ -121,6 +121,15 @@ On the same Windows machine, open **<http://127.0.0.1:8765>** and sign in. You c
 
 Keep the process running. Press `Ctrl+C` in PowerShell to stop the dashboard; the original scheduled jobs continue under Windows. The app does not install a Windows service or automatically start at boot. If a persistent process is needed, use your organization's approved service-management process and a dedicated identity.
 
+Optional settings can go in a `.env` file next to `app.py` instead of the PowerShell session. It is read only when the dashboard starts, it is ignored by Git, and variables already set in PowerShell take precedence:
+
+```ini
+TASK_DASHBOARD_PUBLIC_HOST=example-random-words.trycloudflare.com
+TASK_DASHBOARD_ALLOW_CREATE=1
+```
+
+Both are optional; see [Creating a new Windows task](#creating-a-new-windows-task) and the [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel).
+
 ### 6. Add your tasks
 
 1. Select **Manage tasks**, then **+ Add task**.
