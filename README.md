@@ -339,7 +339,7 @@ Useful read-only Windows diagnostics:
 ```powershell
 Get-Service -Name Schedule
 Get-ExecutionPolicy -List
-Get-Item .\scheduler.ps1 -Stream *
+Get-Item .\task_dashboard\scheduler\windows.ps1 -Stream *
 Get-ScheduledTask | Select-Object TaskPath, TaskName, State,
     @{Name='Enabled';Expression={$_.Settings.Enabled}},
     @{Name='MultipleInstances';Expression={$_.Settings.MultipleInstances}}
@@ -355,7 +355,7 @@ $env:TASK_DASHBOARD_REQUEST = @{
     operation = 'list'
     tasks = $config.tasks
 } | ConvertTo-Json -Depth 10 -Compress
-try { .\scheduler.ps1 } finally { Remove-Item Env:TASK_DASHBOARD_REQUEST }
+try { .\task_dashboard\scheduler\windows.ps1 } finally { Remove-Item Env:TASK_DASHBOARD_REQUEST }
 ```
 
 A JSON list of scheduler statuses is expected. Verify task execution separately using a non-critical authorized task and Windows Task Scheduler history.
@@ -388,17 +388,26 @@ task-scheduler-dashboard/
 │   ├── pull_request_template.md # Pull request checklist
 │   └── workflows/tests.yml      # Windows CI for simulated tests
 ├── assets/                      # README screenshots (sample data)
-├── static/
-│   ├── index.html               # Dashboard markup
-│   ├── style.css                # Responsive styling
-│   └── app.js                   # Dashboard and log viewer behavior
+├── task_dashboard/              # Application package
+│   ├── main.py                  # Startup: settings, checks, uvicorn
+│   ├── web.py                   # FastAPI app: auth, task operations, config API
+│   ├── models.py                # Request bodies
+│   ├── tasks.py                 # Task config validation, storage and IDs
+│   ├── logs.py                  # Safe log listing and reading
+│   ├── settings.py              # Shared constants and paths
+│   ├── scheduler/
+│   │   ├── windows.py           # Windows Task Scheduler backend
+│   │   └── windows.ps1          # Exact-task PowerShell bridge
+│   └── static/
+│       ├── index.html           # Dashboard markup
+│       ├── style.css            # Responsive styling
+│       └── app.js               # Dashboard and log viewer behavior
 ├── tests/
 │   └── test_app.py              # Simulated backend tests
 ├── .gitignore                   # Excludes local secrets and runtime files
 ├── .python-version              # Default Python version
-├── app.py                       # FastAPI server, auth, logs and audit
+├── app.py                       # Start command (`uv run python app.py`)
 ├── configure.py                 # Initial password and config setup
-├── scheduler.ps1                # Exact-task PowerShell bridge
 ├── config.example.json          # Generic sample configuration
 ├── pyproject.toml               # uv dependency metadata
 ├── uv.lock                      # Pinned dependency versions
