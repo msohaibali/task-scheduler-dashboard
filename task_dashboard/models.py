@@ -30,7 +30,7 @@ class TaskChange(Login):
 
 
 class NewTask(BaseModel):
-    label: str = Field(max_length=240)
+    label: str = Field(default="", max_length=240)  # empty: use the task name
     name: str = Field(max_length=200)
     program: str = Field(max_length=260)
     arguments: str = Field(default="", max_length=1024)
@@ -44,5 +44,13 @@ class NewTask(BaseModel):
     allow_schedule_changes: bool = False
 
 
-class NewTaskChange(Login):
+class NewTaskChange(BaseModel):
+    # Optional only for agent tokens with the create permission; the browser always sends it.
+    password: str | None = Field(default=None, max_length=256)
     task: NewTask
+
+
+class AgentTokenIn(Login):
+    name: str = Field(min_length=1, max_length=80)
+    operate: bool = False
+    create: bool = False

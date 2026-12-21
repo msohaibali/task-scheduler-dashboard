@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);let platform='windows',csrf='',busy=false,active=false,logTask=null,logFile=null,logEpoch=0,fileEpoch=0;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 async function api(path,method='GET',body){const headers={};if(method!=='GET'){headers['X-CSRF-Token']=csrf;if(body!==undefined)headers['Content-Type']='application/json';}const res=await fetch(path,{method,headers,credentials:'same-origin',body:body===undefined?undefined:JSON.stringify(body)});const data=await res.json();if(!res.ok){if(res.status===401&&path!=='/api/login')showLogin();throw new Error(typeof data.detail==='string'?data.detail:'Request failed.');}return data;}
-function showLogin(){closeLogs();closeManage();active=false;csrf='';$('setup').hidden=true;$('dashboard').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('tasks').replaceChildren();$('audit').replaceChildren();$('notice').textContent='';$('password').focus();}
+function showLogin(){closeLogs();closeManage();closeAgents();active=false;csrf='';$('setup').hidden=true;$('dashboard').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('tasks').replaceChildren();$('audit').replaceChildren();$('notice').textContent='';$('password').focus();}
 function showDashboard(){active=true;$('login').hidden=true;$('dashboard').hidden=false;$('logout').hidden=false;refresh();}
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();const btn=e.currentTarget.querySelector('button');btn.disabled=true;$('login-error').textContent='';try{const result=await api('/api/login','POST',{password:$('password').value});csrf=result.csrf;showDashboard();}catch(err){$('login-error').textContent=err.message;}finally{$('password').value='';btn.disabled=false;}});
 $('logout').addEventListener('click',async()=>{try{await api('/api/logout','POST');showLogin();}catch(e){$('notice').textContent=e.message;}});
@@ -118,3 +118,30 @@ function applyPlatform(p){
   document.querySelectorAll('[data-systemd]').forEach(n=>n.textContent=n.dataset.systemd);
   document.querySelectorAll('[data-systemd-placeholder]').forEach(n=>n.placeholder=n.dataset.systemdPlaceholder);
   document.querySelectorAll('[data-windows-only]').forEach(n=>n.remove());}
+
+let agentTokens=[],revokingAgent=null,projectDir='',uvPath='uv';
+function closeAgents(){$('agents').hidden=true;$('a-new').hidden=true;$('a-token').value='';$('a-config').textContent='';$('a-pass').value='';revokingAgent=null;}
+function openAgents(){$('agents').hidden=false;$('agents').scrollIntoView({block:'start'});loadAgents();}
+async function loadAgents(){$('agents-message').textContent='';try{const d=await api('/api/agent-tokens');agentTokens=d.tokens;projectDir=d.project_dir;uvPath=d.uv||'uv';$('a-create-note').hidden=d.can_create;renderAgents();}catch(e){$('agents-message').textContent=e.message;}}
+function agentPerms(t){return ['Read',t.operate&&'Run/Stop/Enable/Disable',t.create&&'Create'].filter(Boolean).join(', ');}
+function renderAgents(){
+  if(!agentTokens.length){$('agent-rows').replaceChildren(msgRow('No agent tokens yet. Create one below to connect an AI agent.',5));return;}
+  $('agent-rows').replaceChildren(...agentTokens.flatMap(t=>{
+    const tr=el('tr'),acts=el('td'),b=el('button','Revoke','secondary');
+    b.addEventListener('click',()=>{revokingAgent=revokingAgent===t.id?null:t.id;renderAgents();});acts.append(b);
+    tr.append(el('td',t.name),el('td',agentPerms(t)),el('td',(t.created||'').replace('T',' ').slice(0,19)),el('td',t.last_used?t.last_used.replace('T',' ').slice(0,19):'Never'),acts);
+    if(revokingAgent!==t.id)return [tr];
+    const row=el('tr'),td=el('td'),box=el('div',undefined,'confirm'),pass=el('input'),ok=el('button','Revoke'),cancel=el('button','Cancel','secondary'),err=el('span','','err-inline');
+    pass.type='password';pass.placeholder='Your password';pass.autocomplete='current-password';pass.setAttribute('aria-label','Your password');
+    ok.addEventListener('click',async()=>{if(!pass.value){err.textContent='Enter your password.';return;}ok.disabled=true;try{await api(`/api/agent-tokens/${t.id}`,'DELETE',{password:pass.value});revokingAgent=null;$('notice').textContent=`Revoked “${t.name}”. Agents using it are disconnected.`;loadAgents();}catch(x){err.textContent=x.message;ok.disabled=false;}});
+    cancel.addEventListener('click',()=>{revokingAgent=null;renderAgents();});pass.addEventListener('keydown',e=>{if(e.key==='Enter')ok.click();});
+    box.append(el('span',`Revoke “${t.name}”? Agents using it stop working immediately.`),pass,ok,cancel,err);td.colSpan=5;td.append(box);row.append(td);setTimeout(()=>pass.focus());return [tr,row];}));}
+function mcpConfig(token){return JSON.stringify({mcpServers:{'task-scheduler-dashboard':{command:uvPath,args:['--directory',projectDir||'<path to task-scheduler-dashboard>','run','python','-m','task_dashboard.mcp_server'],env:{TASK_DASHBOARD_TOKEN:token}}}},null,2);}
+$('agent-form').addEventListener('submit',async e=>{e.preventDefault();const btn=$('a-save');btn.disabled=true;$('a-err').textContent='';
+  try{const d=await api('/api/agent-tokens','POST',{name:$('a-name').value.trim(),operate:$('a-operate').checked,create:$('a-create').checked,password:$('a-pass').value});
+    $('a-token').value=d.token;$('a-config').textContent=mcpConfig(d.token);$('a-new').hidden=false;$('agent-form').reset();$('a-new').scrollIntoView({block:'nearest'});loadAgents();}
+  catch(x){$('a-err').textContent=x.message;}finally{$('a-pass').value='';btn.disabled=false;}});
+const copy=(text,btn)=>navigator.clipboard.writeText(text).then(()=>{const t=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=t,1500);});
+$('a-copy').addEventListener('click',()=>copy($('a-token').value,$('a-copy')));$('a-copy-config').addEventListener('click',()=>copy($('a-config').textContent,$('a-copy-config')));
+$('a-done').addEventListener('click',()=>{$('a-new').hidden=true;$('a-token').value='';$('a-config').textContent='';});
+$('agents-open').addEventListener('click',openAgents);$('agents-close').addEventListener('click',closeAgents);
