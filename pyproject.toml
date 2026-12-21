@@ -1,6 +1,6 @@
 [project]
 name = "task-scheduler-dashboard"
-version = "1.4.0"
+version = "1.4.1"
 description = "A local web dashboard for selected Windows scheduled tasks and their execution logs."
 readme = "README.md"
 requires-python = ">=3.11"
