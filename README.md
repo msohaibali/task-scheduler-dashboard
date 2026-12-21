@@ -17,7 +17,7 @@ A lightweight, self-hosted web dashboard for monitoring and managing selected **
 
 ![Task Scheduler Dashboard showing five scheduled tasks with their state, last and next run, and actions](assets/dashboard.png)
 
-The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It is not a replacement for Windows Task Scheduler and does not require Azure, a database server, Node.js or a frontend build step.
+The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It works with Windows Task Scheduler and, on Linux, with systemd timers. It is not a replacement for either and does not require Azure, a database server, Node.js or a frontend build step.
 
 > **Deployment boundary:** the application intentionally listens on loopback (`127.0.0.1:8765`) only. It does not establish remote connectivity, bypass VPN requirements, open firewall ports or install a remote-access agent. Use only on machines and tasks you are authorized to administer. Off-machine access requires a separately approved access design. Do not expose this local HTTP application directly to a network. For short-lived demonstrations, see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel).
 
@@ -30,6 +30,7 @@ The project is designed for automation engineers, RPA developers and system admi
 - [Configuration](#configuration)
 - [Using the dashboard](#using-the-dashboard)
 - [API reference](#api-reference)
+- [Linux (systemd)](#linux-systemd)
 - [Security and operational behavior](#security-and-operational-behavior)
 - [Troubleshooting](#troubleshooting)
 - [Testing and development](#testing-and-development)
@@ -71,7 +72,7 @@ The browser calls authenticated JSON endpoints. The backend validates task ident
 
 ## Requirements
 
-- A Windows machine with Windows PowerShell 5.1 and the `ScheduledTasks` module (for example, a supported Windows Server or Windows desktop edition).
+- A Windows machine with Windows PowerShell 5.1 and the `ScheduledTasks` module (for example, a supported Windows Server or Windows desktop edition), **or** a Linux machine with systemd (for example Ubuntu 22.04 or newer); see [Linux (systemd)](#linux-systemd).
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) installed and available in `PATH`.
 - Python 3.11 or newer; `.python-version` selects Python 3.12 by default. uv can manage the interpreter subject to your environment's software policy.
 - Permission to read and operate the selected tasks and to read the configured log folders. Prefer a dedicated, least-privilege Windows identity. Local administrator access is not a prerequisite if the required permissions are already granted.
@@ -133,6 +134,8 @@ To start the dashboard with Windows, without anyone signed in, right-click **`sc
 Output goes to `dashboard-service.log` in the project folder. To remove it, run **`scripts\windows\uninstall-service.bat`** as administrator; `config.json`, `auth.json` and `audit.sqlite3` are kept.
 
 The dashboard can run and create tasks as that account, so prefer a dedicated, least-privilege account. It needs the **Log on as a batch job** right; administrators have it by default. If PowerShell blocks the script, see the execution policy notes under [Troubleshooting](#troubleshooting).
+
+On Linux, run `sudo ./scripts/linux/install-service.sh` instead; see [Linux (systemd)](#linux-systemd).
 
 Optional settings can go in a `.env` file next to `app.py` instead of the PowerShell session. It is read only when the dashboard starts, it is ignored by Git, and variables already set in PowerShell take precedence:
 
@@ -319,6 +322,35 @@ Common response codes:
 
 The application never accepts scripts or shell commands from the browser. Task names, paths and log folders are accepted only through the password-confirmed configuration endpoints, and they are validated before they are saved.
 
+## Linux (systemd)
+
+On Linux the dashboard manages **systemd user timers** of the account it runs as, using `systemctl --user`. It needs no root access while running.
+
+| Dashboard | systemd |
+| --- | --- |
+| Task | A timer unit, shown by name without `.timer` (for example `backup`) |
+| Ready / Running / Disabled | Timer enabled / its service is active / timer disabled |
+| Run now | `systemctl --user start` on the timer's service; ignored while it runs, like `IgnoreNew` |
+| Stop, Enable, Disable | Stop the service, enable or disable the timer, when permitted |
+| Last result | The service's last exit status |
+
+**Run it at boot.** From the project folder, as the account the dashboard should use:
+
+```bash
+sudo ./scripts/linux/install-service.sh
+```
+
+The script installs dependencies with `uv sync`, turns on lingering for that account (`loginctl enable-linger`) so its timers run from boot without a login, writes `/etc/systemd/system/task-scheduler-dashboard.service` that runs the dashboard **as that account**, starts it and checks that `http://127.0.0.1:8765` answers. Logs: `journalctl -u task-scheduler-dashboard`. Remove it with `sudo ./scripts/linux/uninstall-service.sh`; your config, password, audit history and timers are kept. To run it without a service, use `uv run python app.py` as on Windows.
+
+**Adding tasks.** Use **Browse timers** or type a timer name such as `backup`. Only the account's user timers are listed, not system timers.
+
+**Creating tasks** (with `TASK_DASHBOARD_ALLOW_CREATE=1`) writes `taskdashboard-<name>.service` and `.timer` to `~/.config/systemd/user/` and enables the timer. Differences from Windows:
+
+- The program and start-in folder are absolute Linux paths, for example `/home/you/scripts/backup.sh`.
+- **When I sign in** is not offered. With lingering on, the user manager starts at boot, so use **At computer startup**.
+- **Repeat every** works with **Once** only, and repeats until the timer is disabled.
+- Missed calendar runs are caught up after downtime (`Persistent=true`).
+
 ## Security and operational behavior
 
 - **Scope:** local-only by default (see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel)), one operator session at a time, no TLS on loopback, no enterprise SSO/RBAC. Existing authorization and network controls remain in effect.
@@ -399,7 +431,9 @@ task-scheduler-dashboard/
 │   ├── pull_request_template.md # Pull request checklist
 │   └── workflows/tests.yml      # Windows CI for simulated tests
 ├── assets/                      # README screenshots (sample data)
-├── scripts/windows/             # install-service.bat / uninstall-service.bat (startup task)
+├── scripts/
+│   ├── windows/                 # install-service.bat / uninstall-service.bat (startup task)
+│   └── linux/                   # install-service.sh / uninstall-service.sh (systemd service)
 ├── task_dashboard/              # Application package
 │   ├── main.py                  # Startup: settings, checks, uvicorn
 │   ├── web.py                   # FastAPI app: auth, task operations, config API
@@ -409,13 +443,15 @@ task-scheduler-dashboard/
 │   ├── settings.py              # Shared constants and paths
 │   ├── scheduler/
 │   │   ├── windows.py           # Windows Task Scheduler backend
+│   │   ├── systemd.py           # Linux systemd user-timer backend
 │   │   └── windows.ps1          # Exact-task PowerShell bridge
 │   └── static/
 │       ├── index.html           # Dashboard markup
 │       ├── style.css            # Responsive styling
 │       └── app.js               # Dashboard and log viewer behavior
 ├── tests/
-│   └── test_app.py              # Simulated backend tests
+│   ├── test_app.py              # Simulated backend tests
+│   └── test_systemd.py          # systemd backend tests with a fake systemctl
 ├── .gitattributes               # Line endings for .bat and .sh scripts
 ├── .gitignore                   # Excludes local secrets and runtime files
 ├── .python-version              # Default Python version

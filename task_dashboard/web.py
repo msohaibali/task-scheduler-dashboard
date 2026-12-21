@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .auth import MAX_LENGTH, MIN_LENGTH, create_auth_file, new_auth, verify
 from .logs import log_root, read_log, regular_log
 from .models import Login, NewTaskChange, Setup, TaskChange
-from .scheduler import powershell
+from .scheduler import CREATE_PREFIX, powershell
 from .settings import HOSTS, LOCK, ORIGINS, PACKAGE_DIR, SESSION_TTL
 from .tasks import (
     CREATE_PATH,
@@ -43,6 +43,8 @@ def create_app(
 ):
     # An empty auth dict means no password yet: the browser shows first-run setup.
     auth = auth if auth is not None else {}
+    kind = getattr(backend, "kind", "windows")
+    label = getattr(backend, "label", "Windows Task Scheduler")
     # Opt-in: one extra HTTPS hostname (e.g. a Cloudflare tunnel) that may reach the app.
     public_host = (public_host or "").strip().lower()
     if public_host and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", public_host):
@@ -231,7 +233,7 @@ def create_app(
         session(request)
         try:
             with LOCK:
-                return {"tasks": statuses()}
+                return {"tasks": statuses(), "platform": kind}
         except RuntimeError as e:
             raise HTTPException(503, str(e))
 
@@ -257,7 +259,7 @@ def create_app(
                 backend({"operation": action, "task": public_task(t)})
                 audit(task_id, action, "accepted by scheduler; not completion")
                 return {
-                    "message": "Request accepted by Windows Task Scheduler. Refresh to check actual status."
+                    "message": f"Request accepted by {label}. Refresh to check actual status."
                 }
             except RuntimeError as e:
                 audit(task_id, action, "not confirmed: " + str(e))
@@ -318,7 +320,7 @@ def create_app(
                     audit(task_id, action, "denied: incorrect password")
                     raise HTTPException(403, "Incorrect password.")
                 try:
-                    current = load_tasks(config_path)
+                    current = load_tasks(config_path, kind)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     raise HTTPException(
                         422, "config.json is invalid; fix the file and retry."
@@ -326,7 +328,7 @@ def create_app(
                 entries = list(current.values())
                 entry = mutate(entries, current)
                 try:
-                    new = normalize_tasks(entries)
+                    new = normalize_tasks(entries, kind)
                 except ConflictError as e:
                     raise HTTPException(409, str(e))
                 except (ValueError, KeyError, TypeError) as e:
@@ -352,7 +354,7 @@ def create_app(
                     ):
                         raise HTTPException(
                             422,
-                            "Task not found in Windows Task Scheduler or access denied.",
+                            f"Task not found in {label} or access denied.",
                         )
                 save_tasks(config_path, new)
                 tasks.clear()
@@ -370,7 +372,7 @@ def create_app(
         def config_tasks(request: Request):
             session(request)
             with LOCK:
-                return {"tasks": list(tasks.values()), "can_create": allow_create}
+                return {"tasks": list(tasks.values()), "can_create": allow_create, "platform": kind}
 
         @app.get("/api/windows-tasks")
         def windows_tasks(request: Request):
@@ -402,7 +404,7 @@ def create_app(
                     "Creating tasks is turned off. Set TASK_DASHBOARD_ALLOW_CREATE=1 and restart the dashboard.",
                 )
             t = data.task
-            problem = new_task_problem(t)
+            problem = new_task_problem(t, kind)
             if problem:
                 raise HTTPException(422, problem)
             timed = t.trigger in ("once", "daily", "weekly")
@@ -420,8 +422,9 @@ def create_app(
                 entry = {
                     "id": make_id(t.label or t.name, set(current)),
                     "label": t.label or t.name,
-                    "path": CREATE_PATH,
-                    "name": t.name,
+                    # Windows: \TaskDashboard\<name>; Linux: taskdashboard-<name>.timer
+                    "path": CREATE_PATH if kind == "windows" else "",
+                    "name": t.name if kind == "windows" else CREATE_PREFIX + t.name,
                     "log_path": t.log_path,
                     "allow_stop": t.allow_stop,
                     "allow_schedule_changes": t.allow_schedule_changes,
