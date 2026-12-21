@@ -225,4 +225,32 @@ class TestApp(unittest.TestCase):
         r=c.post('/api/windows-tasks',json={'password':'long-test-password','task':{'label':'J','name':'Job','program':'C:\\job.exe','trigger':'logon'}},headers=self.mh)
         self.assertEqual(r.status_code,409);self.assertIn('already exists',r.json()['detail']);self.assertEqual(len(self.disk()),1)
         self.assertTrue(any(e['result'].startswith('not created') for e in c.get('/api/audit').json()['entries']))
+    def test_first_run_setup(self):
+        auth_path=Path(self.tmp.name)/'auth.json'
+        c=TestClient(create_app({},{},Path(self.tmp.name)/'s.sqlite3',lambda p:[],auth_path=auth_path),base_url='http://127.0.0.1:8765')
+        h={'Origin':'http://127.0.0.1:8765'};pw='first-run-password'
+        self.assertTrue(c.get('/api/setup').json()['needed'])
+        self.assertEqual(c.post('/api/login',json={'password':pw},headers=h).status_code,409)
+        for body,msg in [({'password':'short','confirm':'short'},'14'),({'password':pw,'confirm':pw+'x'},'match')]:
+            r=c.post('/api/setup',json=body,headers=h);self.assertEqual(r.status_code,422);self.assertIn(msg,r.json()['detail'])
+        self.assertFalse(auth_path.exists())
+        r=c.post('/api/setup',json={'password':pw,'confirm':pw},headers=h);self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(c.get('/api/tasks').status_code,200)  # setup signs you in
+        saved=json.loads(auth_path.read_text());self.assertNotIn(pw,auth_path.read_text())
+        self.assertEqual(saved['hash'],hashlib.pbkdf2_hmac('sha256',pw.encode(),bytes.fromhex(saved['salt']),600000).hex())
+        self.assertFalse(c.get('/api/setup').json()['needed'])
+        self.assertEqual(c.post('/api/setup',json={'password':'another-long-password','confirm':'another-long-password'},headers=h).status_code,409)
+        self.assertEqual(json.loads(auth_path.read_text()),saved)
+        c.post('/api/logout',headers={**h,'X-CSRF-Token':r.json()['csrf']})
+        self.assertEqual(c.post('/api/login',json={'password':pw},headers=h).status_code,200)
+        self.assertIn('setup',[e['action'] for e in c.get('/api/audit').json()['entries']])
+    def test_setup_refused_over_tunnel_and_never_overwrites(self):
+        auth_path=Path(self.tmp.name)/'auth.json'
+        app=create_app({},{},Path(self.tmp.name)/'t.sqlite3',lambda p:[],public_host='demo.trycloudflare.com',auth_path=auth_path)
+        body={'password':'first-run-password','confirm':'first-run-password'}
+        r=TestClient(app,base_url='https://demo.trycloudflare.com').post('/api/setup',json=body,headers={'Origin':'https://demo.trycloudflare.com'})
+        self.assertEqual(r.status_code,403);self.assertFalse(auth_path.exists())
+        auth_path.write_text('{"existing":true}')  # e.g. configure.py ran while the app was up
+        r=TestClient(app,base_url='http://127.0.0.1:8765').post('/api/setup',json=body,headers={'Origin':'http://127.0.0.1:8765'})
+        self.assertEqual(r.status_code,409);self.assertEqual(auth_path.read_text(),'{"existing":true}')
 if __name__=='__main__':unittest.main()

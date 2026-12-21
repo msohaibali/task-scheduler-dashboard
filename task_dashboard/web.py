@@ -1,6 +1,5 @@
 """The FastAPI application: authentication, task operations, logs and configuration."""
 
-import hashlib
 import hmac
 import re
 import secrets
@@ -15,8 +14,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .auth import MAX_LENGTH, MIN_LENGTH, create_auth_file, new_auth, verify
 from .logs import log_root, read_log, regular_log
-from .models import Login, NewTaskChange, TaskChange
+from .models import Login, NewTaskChange, Setup, TaskChange
 from .scheduler import powershell
 from .settings import HOSTS, LOCK, ORIGINS, PACKAGE_DIR, SESSION_TTL
 from .tasks import (
@@ -39,7 +39,10 @@ def create_app(
     public_host=None,
     config_path=None,
     allow_create=False,
+    auth_path=None,
 ):
+    # An empty auth dict means no password yet: the browser shows first-run setup.
+    auth = auth if auth is not None else {}
     # Opt-in: one extra HTTPS hostname (e.g. a Cloudflare tunnel) that may reach the app.
     public_host = (public_host or "").strip().lower()
     if public_host and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", public_host):
@@ -127,10 +130,9 @@ def create_app(
         failures[:] = [v for v in failures if now - v < 300]
         if len(failures) >= 5:
             raise HTTPException(429, "Too many attempts. Try again in 5 minutes.")
-        actual = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), bytes.fromhex(auth["salt"]), 600000
-        ).hex()
-        if hmac.compare_digest(actual, auth["hash"]):
+        if not auth:
+            raise HTTPException(409, "Create the application password first.")
+        if verify(auth, password):
             failures.clear()
             return True
         failures.append(now)
@@ -138,19 +140,19 @@ def create_app(
 
     @app.post("/api/login")
     def login(data: Login):
-        now = time.monotonic()
         with LOCK:
             if not check_password(data.password):
                 audit("-", "login", "denied")
                 raise HTTPException(401, "Invalid password.")
-            for key in list(sessions):
-                if sessions[key]["expires"] <= now:
-                    sessions.pop(key)
-            sessions.clear()  # single operator session
-            sid = secrets.token_urlsafe(32)
-            csrf = secrets.token_urlsafe(32)
-            sessions[sid] = {"expires": now + SESSION_TTL, "csrf": csrf}
             audit("-", "login", "accepted")
+            return start_session()
+
+    def start_session():
+        # Caller holds LOCK.
+        sessions.clear()  # single operator session
+        sid = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        sessions[sid] = {"expires": time.monotonic() + SESSION_TTL, "csrf": csrf}
         response = JSONResponse({"csrf": csrf})
         response.set_cookie(
             "task_dashboard_session",
@@ -161,6 +163,38 @@ def create_app(
             path="/",
         )
         return response
+
+    @app.get("/api/setup")
+    def setup_status():
+        return {"needed": not auth}
+
+    @app.post("/api/setup")
+    def setup(data: Setup, request: Request):
+        # Never over a tunnel: whoever reached a public URL first would own the dashboard.
+        if request.headers.get("host") not in HOSTS:
+            raise HTTPException(
+                403,
+                "Create the password on the computer running the dashboard, at http://127.0.0.1:8765.",
+            )
+        if not MIN_LENGTH <= len(data.password) <= MAX_LENGTH:
+            raise HTTPException(422, f"Use {MIN_LENGTH} to {MAX_LENGTH} characters.")
+        if not hmac.compare_digest(data.password.encode(), data.confirm.encode()):
+            raise HTTPException(422, "Passwords do not match.")
+        with LOCK:
+            if auth:
+                raise HTTPException(409, "A password is already set. Sign in instead.")
+            if auth_path is None:
+                raise HTTPException(503, "Run configure.py to create the password.")
+            created = new_auth(data.password)
+            try:
+                create_auth_file(auth_path, created)
+            except FileExistsError:
+                raise HTTPException(409, "A password is already set. Restart the dashboard and sign in.")
+            except OSError:
+                raise HTTPException(503, "auth.json could not be saved. Check folder permissions.")
+            auth.update(created)
+            audit("-", "setup", "password created")
+            return start_session()
 
     @app.get("/api/session")
     def get_session(request: Request):

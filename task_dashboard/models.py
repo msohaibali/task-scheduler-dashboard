@@ -11,6 +11,11 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+class Setup(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+    confirm: str = Field(min_length=1, max_length=256)
+
+
 class TaskIn(BaseModel):
     label: str = Field(max_length=240)
     path: str = Field(max_length=240)
