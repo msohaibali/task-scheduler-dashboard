@@ -121,7 +121,20 @@ The password can be created only from the computer running the dashboard (`127.0
 
 To set or reset the password from PowerShell instead, run `uv run python configure.py` and restart the dashboard.
 
-Keep the process running. Press `Ctrl+C` in PowerShell to stop the dashboard; the original scheduled jobs continue under Windows. The app does not install a Windows service or automatically start at boot. If a persistent process is needed, use your organization's approved service-management process and a dedicated identity.
+Keep the process running. Press `Ctrl+C` in PowerShell to stop the dashboard; the original scheduled jobs continue under Windows. To start it automatically in the background instead, see [Run in the background](#run-in-the-background).
+
+### Run in the background
+
+To start the dashboard with Windows, without anyone signed in, right-click **`scripts\windows\install-service.bat`** and choose **Run as administrator**. It runs once and:
+
+1. installs the Python dependencies with `uv sync`
+2. asks for the Windows account the dashboard runs as (default: you). Task Scheduler stores that account's password; the script never writes it to disk
+3. registers a Task Scheduler task named **Task Scheduler Dashboard** that starts at boot, has no time limit, and restarts up to three times if it stops
+4. starts it and checks that `http://127.0.0.1:8765` answers.
+
+Output goes to `dashboard-service.log` in the project folder. To remove it, run **`scripts\windows\uninstall-service.bat`** as administrator; `config.json`, `auth.json` and `audit.sqlite3` are kept.
+
+The dashboard can run and create tasks as that account, so prefer a dedicated, least-privilege account. It needs the **Log on as a batch job** right; administrators have it by default. If PowerShell blocks the script, see the execution policy notes under [Troubleshooting](#troubleshooting).
 
 Optional settings can go in a `.env` file next to `app.py` instead of the PowerShell session. It is read only when the dashboard starts, it is ignored by Git, and variables already set in PowerShell take precedence:
 
@@ -390,6 +403,7 @@ task-scheduler-dashboard/
 │   ├── pull_request_template.md # Pull request checklist
 │   └── workflows/tests.yml      # Windows CI for simulated tests
 ├── assets/                      # README screenshots (sample data)
+├── scripts/windows/             # install-service.bat / uninstall-service.bat (startup task)
 ├── task_dashboard/              # Application package
 │   ├── main.py                  # Startup: settings, checks, uvicorn
 │   ├── web.py                   # FastAPI app: auth, task operations, config API
@@ -406,6 +420,7 @@ task-scheduler-dashboard/
 │       └── app.js               # Dashboard and log viewer behavior
 ├── tests/
 │   └── test_app.py              # Simulated backend tests
+├── .gitattributes               # Line endings for .bat and .sh scripts
 ├── .gitignore                   # Excludes local secrets and runtime files
 ├── .python-version              # Default Python version
 ├── app.py                       # Start command (`uv run python app.py`)
