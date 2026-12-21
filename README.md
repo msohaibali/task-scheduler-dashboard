@@ -300,6 +300,7 @@ These are local application endpoints, not a public API. Interactive Swagger/Ope
 | GET / POST | `/api/agent-tokens` | List tokens, or create one: `{ "password", "name", "operate", "create" }`. The token is returned only once. Browser session only. |
 | DELETE | `/api/agent-tokens/{id}` | Revoke a token: `{ "password": "…" }`. Browser session only. |
 | GET | `/api/agent` | For agent tokens (`Authorization: Bearer tsd_…`): the token's name and permissions. |
+| POST | `/mcp` | MCP over Streamable HTTP for AI agents. Agent token only (`Authorization: Bearer tsd_…`), from this computer only; tools follow the token's permissions. |
 | POST | `/api/setup` | First-run only, from `127.0.0.1`/`localhost`: `{ "password": "…", "confirm": "…" }`. Saves `auth.json` and signs you in; `409` once a password exists. |
 | POST | `/api/login` | Sign in with JSON `{ "password": "…" }`. |
 | GET | `/api/session` | Validate the session and retrieve its CSRF token. |
@@ -377,7 +378,21 @@ AI agents such as Claude Desktop, Claude Code and Cursor can use the dashboard t
 | Run, stop, enable and disable tasks | `run_task`, `stop_task`, `enable_task`, `disable_task` |
 | Create tasks (also needs `TASK_DASHBOARD_ALLOW_CREATE=1`) | `create_task` |
 
-**2. Add the server to your MCP client.** The panel shows the configuration with this computer's paths filled in. It looks like this:
+**2. Connect your MCP client.** The panel shows everything below with your token and this computer's paths filled in.
+
+*Over HTTP (recommended).* While the dashboard runs, it serves MCP at `http://127.0.0.1:8765/mcp`, so there is nothing else to start. If the dashboard runs as a service, MCP is always available. For Claude Code:
+
+```bash
+claude mcp add --transport http task-scheduler-dashboard http://127.0.0.1:8765/mcp --header "Authorization: Bearer tsd_..."
+```
+
+For Cursor, VS Code and other clients that take a URL:
+
+```json
+{ "mcpServers": { "task-scheduler-dashboard": { "type": "http", "url": "http://127.0.0.1:8765/mcp", "headers": { "Authorization": "Bearer tsd_..." } } } }
+```
+
+*Over stdio (Claude Desktop).* The client starts the MCP server itself. **Settings → Developer → Edit Config**, paste, and restart Claude Desktop:
 
 ```json
 {
@@ -391,9 +406,7 @@ AI agents such as Claude Desktop, Claude Code and Cursor can use the dashboard t
 }
 ```
 
-For Claude Desktop: **Settings → Developer → Edit Config**, paste it, and restart Claude Desktop. For Claude Code: `claude mcp add task-scheduler-dashboard --env TASK_DASHBOARD_TOKEN=tsd_... -- uv --directory <project folder> run python -m task_dashboard.mcp_server`.
-
-**3. Keep the dashboard running.** The MCP server is a thin client of the dashboard at `http://127.0.0.1:8765` (set `TASK_DASHBOARD_URL` to change it; only `127.0.0.1` and `localhost` are accepted). All the usual checks still apply: task permissions, the 15-second run cooldown, validation, and the create switch.
+**3. Keep the dashboard running.** Both ways go through the dashboard at `http://127.0.0.1:8765` (for stdio, set `TASK_DASHBOARD_URL` to change it; only `127.0.0.1` and `localhost` are accepted). The `/mcp` endpoint accepts only agent tokens, and only from this computer. All the usual checks still apply: task permissions, the 15-second run cooldown, validation, and the create switch.
 
 **Safety.**
 
@@ -407,7 +420,7 @@ For Claude Desktop: **Settings → Developer → Edit Config**, paste it, and re
 - Revoke a token in **AI agents** to cut an agent off immediately.
 - Log files and task names can contain text written by anyone. A malicious log line could try to talk an agent into running or creating something, so give a token only the permissions it needs and keep **Create tasks** off unless you need it.
 
-**Troubleshooting.** "uv not found": MCP clients start servers with a short `PATH`, so use the full path to `uv` as the panel does. "The dashboard is not reachable": start the dashboard first. "Invalid or revoked agent token": create a new token.
+**Troubleshooting.** HTTP `401`: the token is missing, wrong or revoked; create a new one. HTTP `403`: you are not connecting from this computer. Connection refused: start the dashboard first. stdio "uv not found": MCP clients start servers with a short `PATH`, so use the full path to `uv` as the panel does.
 
 ## Security and operational behavior
 

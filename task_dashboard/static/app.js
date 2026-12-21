@@ -120,7 +120,7 @@ function applyPlatform(p){
   document.querySelectorAll('[data-windows-only]').forEach(n=>n.remove());}
 
 let agentTokens=[],revokingAgent=null,projectDir='',uvPath='uv';
-function closeAgents(){$('agents').hidden=true;$('a-new').hidden=true;$('a-token').value='';$('a-config').textContent='';$('a-pass').value='';revokingAgent=null;}
+function closeAgents(){$('agents').hidden=true;$('a-new').hidden=true;$('a-token').value='';clearConfigs();$('a-pass').value='';revokingAgent=null;}
 function openAgents(){$('agents').hidden=false;$('agents').scrollIntoView({block:'start'});loadAgents();}
 async function loadAgents(){$('agents-message').textContent='';try{const d=await api('/api/agent-tokens');agentTokens=d.tokens;projectDir=d.project_dir;uvPath=d.uv||'uv';$('a-create-note').hidden=d.can_create;renderAgents();}catch(e){$('agents-message').textContent=e.message;}}
 function agentPerms(t){return ['Read',t.operate&&'Run/Stop/Enable/Disable',t.create&&'Create'].filter(Boolean).join(', ');}
@@ -139,9 +139,17 @@ function renderAgents(){
 function mcpConfig(token){return JSON.stringify({mcpServers:{'task-scheduler-dashboard':{command:uvPath,args:['--directory',projectDir||'<path to task-scheduler-dashboard>','run','python','-m','task_dashboard.mcp_server'],env:{TASK_DASHBOARD_TOKEN:token}}}},null,2);}
 $('agent-form').addEventListener('submit',async e=>{e.preventDefault();const btn=$('a-save');btn.disabled=true;$('a-err').textContent='';
   try{const d=await api('/api/agent-tokens','POST',{name:$('a-name').value.trim(),operate:$('a-operate').checked,create:$('a-create').checked,password:$('a-pass').value});
-    $('a-token').value=d.token;$('a-config').textContent=mcpConfig(d.token);$('a-new').hidden=false;$('agent-form').reset();$('a-new').scrollIntoView({block:'nearest'});loadAgents();}
+    $('a-token').value=d.token;$('a-config').textContent=mcpConfig(d.token);$('a-config-http').textContent=httpConfig(d.token);$('a-cli').textContent=claudeCodeCommand(d.token);$('a-new').hidden=false;$('agent-form').reset();$('a-new').scrollIntoView({block:'nearest'});loadAgents();}
   catch(x){$('a-err').textContent=x.message;}finally{$('a-pass').value='';btn.disabled=false;}});
 const copy=(text,btn)=>navigator.clipboard.writeText(text).then(()=>{const t=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=t,1500);});
 $('a-copy').addEventListener('click',()=>copy($('a-token').value,$('a-copy')));$('a-copy-config').addEventListener('click',()=>copy($('a-config').textContent,$('a-copy-config')));
-$('a-done').addEventListener('click',()=>{$('a-new').hidden=true;$('a-token').value='';$('a-config').textContent='';});
+$('a-done').addEventListener('click',()=>{$('a-new').hidden=true;$('a-token').value='';clearConfigs();});
 $('agents-open').addEventListener('click',openAgents);$('agents-close').addEventListener('click',closeAgents);
+
+// Tokens work only on this computer, so the MCP URL is always the local one (even when the page came through a tunnel).
+const MCP_URL='http://127.0.0.1:8765/mcp';
+function httpConfig(token){return JSON.stringify({mcpServers:{'task-scheduler-dashboard':{type:'http',url:MCP_URL,headers:{Authorization:`Bearer ${token}`}}}},null,2);}
+function claudeCodeCommand(token){return `claude mcp add --transport http task-scheduler-dashboard ${MCP_URL} --header "Authorization: Bearer ${token}"`;}
+function clearConfigs(){for(const id of ['a-config','a-config-http','a-cli'])$(id).textContent='';}
+$('a-copy-http').addEventListener('click',()=>copy($('a-config-http').textContent,$('a-copy-http')));
+$('a-copy-cli').addEventListener('click',()=>copy($('a-cli').textContent,$('a-copy-cli')));
