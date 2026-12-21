@@ -19,6 +19,8 @@ A lightweight, self-hosted web dashboard for monitoring and managing selected **
 
 The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It is not a replacement for Windows Task Scheduler and does not require Azure, a database server, Node.js or a frontend build step.
 
+**What's new:** see the [latest release notes](https://github.com/msohaibali/task-scheduler-dashboard/releases/latest) or [all releases](https://github.com/msohaibali/task-scheduler-dashboard/releases).
+
 > **Deployment boundary:** the application intentionally listens on loopback (`127.0.0.1:8765`) only. It does not establish remote connectivity, bypass VPN requirements, open firewall ports or install a remote-access agent. Use only on machines and tasks you are authorized to administer. Off-machine access requires a separately approved access design. Do not expose this local HTTP application directly to a network. For short-lived demonstrations, see the opt-in [Cloudflare Tunnel guide](#optional-temporary-public-url-with-cloudflare-tunnel).
 
 ## Contents
@@ -368,6 +370,8 @@ uv run python -m unittest discover -v -s tests
 The test suite uses a simulated scheduler, temporary log folders and a temporary SQLite database. It covers login, CSRF, task management (add, edit, remove, password confirmation, validation), task allowlists, duplicate-request handling, loopback host restrictions, log authentication and sorting, blocked filesystem paths, UTF-16/large logs, missing folders and optional/legacy log configuration. Tests do not execute real scheduled tasks. The included GitHub Actions workflow runs the simulated suite on Windows; local testing can also run on other platforms. Validate actual PowerShell behavior and permissions on your authorized Windows machine before production use.
 
 ## Upgrade from an earlier version
+
+Check the [release notes](https://github.com/msohaibali/task-scheduler-dashboard/releases) for the versions you are skipping; each lists its own upgrade notes.
 
 1. Stop the old application. Back up `config.json`, `auth.json`, `audit.sqlite3` and the installation directory.
 2. Extract this release to a clean project folder. Copy only the three existing local data files into it. Do not copy the old `.venv` or old application code.
