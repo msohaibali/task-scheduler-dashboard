@@ -15,7 +15,7 @@ A lightweight, self-hosted web dashboard for monitoring and managing selected **
 
 **Created by Sohaib**
 
-![Task Scheduler Dashboard showing five scheduled tasks with their state, last and next run, and actions](assets/dashboard.png)
+![Task Scheduler Dashboard showing a Next 24 hours timeline of upcoming runs above a table of seven scheduled tasks with their state, last result, next run and actions](assets/dashboard.png)
 
 The project is designed for automation engineers, RPA developers and system administrators who need a focused interface for existing scheduled tasks. It works with Windows Task Scheduler and, on Linux, with systemd timers. It is not a replacement for either and does not require Azure, a database server, Node.js or a frontend build step.
 
@@ -51,13 +51,14 @@ The project is designed for automation engineers, RPA developers and system admi
 | Task management | Add, edit and remove dashboard tasks in the browser by picking them from Windows Task Scheduler. Every change requires the password. |
 | Create tasks (opt-in) | Create a new Windows scheduled task from the browser: program, arguments and a Once, Daily, Weekly, sign-in or startup schedule. Off unless `TASK_DASHBOARD_ALLOW_CREATE=1`. |
 | Manual execution | Trigger the existing task without changing its schedule. |
-| Status monitoring | View state, last run, last reported result and next scheduled run; refresh every 15 seconds. |
+| Status monitoring | View state, last run, last reported result and next scheduled run (as "in 3 h 12 min" plus the exact time); refresh every 15 seconds. |
+| Next 24 hours | A timeline of every task's next run, coloured by state, so you see what runs when at a glance. |
 | Optional task controls | Stop, enable or disable individual tasks when explicitly permitted in configuration. |
 | Execution logs | Browse and read `.log` files from each task's optional `log_path`. |
 | Duplicate protection | Require the task's existing `IgnoreNew` policy, plus a short request cooldown. |
 | Authentication | Single-operator password login, session expiry, CSRF protection and login rate limiting. |
 | Audit activity | Store application requests and log access in local SQLite; show the latest 100 records. |
-| Lightweight frontend | Responsive HTML, CSS and JavaScript; no JavaScript build or external CDN. |
+| Lightweight frontend | Responsive HTML, CSS and JavaScript with light and dark themes that follow your system; no JavaScript build or external CDN. |
 
 ## Architecture
 
