@@ -12,4 +12,5 @@ if [ ! -f "$UNIT" ]; then echo "Not installed."; exit 0; fi
 systemctl disable --now "$SERVICE"
 rm -f "$UNIT"
 systemctl daemon-reload
+systemctl reset-failed "$SERVICE" 2>/dev/null || true
 echo "Removed. config.json, auth.json, audit.sqlite3 and your timers are kept."

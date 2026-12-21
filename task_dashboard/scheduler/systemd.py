@@ -15,7 +15,7 @@ from ..settings import LOGGER
 
 CREATE_PREFIX = "taskdashboard-"
 RUNNING = ("active", "activating", "deactivating", "reloading")
-SHOW_PROPS = "Id,LoadState,ActiveState,UnitFileState,NextElapseUSecRealtime,LastTriggerUSec,ExecMainStatus"
+SHOW_PROPS = "Id,LoadState,ActiveState,UnitFileState,NextElapseUSecRealtime,LastTriggerUSec,ExecMainStartTimestamp,ExecMainStatus"
 CALENDAR_DAYS = {"Monday": "Mon", "Tuesday": "Tue", "Wednesday": "Wed", "Thursday": "Thu",
                  "Friday": "Fri", "Saturday": "Sat", "Sunday": "Sun"}
 
@@ -54,10 +54,13 @@ def unit_files(name, label, spec):
 
 
 def _timestamp(value):
-    match = re.fullmatch(r"@(\d+)", value or "")
-    if not match or int(match.group(1)) == 0:
-        return None
-    return datetime.fromtimestamp(int(match.group(1))).strftime("%Y-%m-%d %H:%M:%S")
+    """systemctl show prints e.g. 'Tue 2026-12-22 03:00:00 UTC' (local time) or '@1767225600'; empty when unset."""
+    value = value or ""
+    epoch = re.fullmatch(r"@(\d+)", value)
+    if epoch:
+        return datetime.fromtimestamp(int(epoch.group(1))).strftime("%Y-%m-%d %H:%M:%S") if int(epoch.group(1)) else None
+    match = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", value)
+    return match.group(0) if match else None
 
 
 class Systemd:
@@ -88,7 +91,7 @@ class Systemd:
 
     def show(self, name):
         """Returns (timer, service) property dicts for one task."""
-        out = self.systemctl("show", "--timestamp=unix", "-p", SHOW_PROPS, f"{name}.timer", f"{name}.service").stdout
+        out = self.systemctl("show", "-p", SHOW_PROPS, f"{name}.timer", f"{name}.service").stdout
         blocks = [dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
                   for block in out.strip().split("\n\n")]
         if len(blocks) != 2:
@@ -108,7 +111,9 @@ class Systemd:
             return {"id": item["id"], "state": "Unavailable", "error": "Task not found, inaccessible, or status query failed."}
         enabled = timer.get("UnitFileState", "").startswith("enabled") and timer.get("ActiveState") == "active"
         state = "Running" if service.get("ActiveState") in RUNNING else "Ready" if enabled else "Disabled"
-        last_run = _timestamp(timer.get("LastTriggerUSec"))
+        # A timer run sets LastTriggerUSec; Run now only starts the service, so take the newer of the two.
+        runs = [t for t in (_timestamp(timer.get("LastTriggerUSec")), _timestamp(service.get("ExecMainStartTimestamp"))) if t]
+        last_run = max(runs) if runs else None
         status = service.get("ExecMainStatus", "")
         return {"id": item["id"], "state": state, "last_run": last_run,
                 "next_run": _timestamp(timer.get("NextElapseUSecRealtime")),

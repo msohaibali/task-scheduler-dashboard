@@ -15,7 +15,7 @@ class FakeSystemctl:
         if args[0] in self.fail: return SimpleNamespace(returncode=1,stdout='',stderr='refused')
         if args[0]=='show':
             blocks=[]
-            for unit_name in args[4:]:
+            for unit_name in [a for a in args[1:] if a.endswith(('.timer','.service'))]:
                 name,typ=unit_name.rsplit('.',1);props=self.units.get(name,{}).get(typ,{'LoadState':'not-found'})
                 blocks.append('\n'.join(f'{k}={v}' for k,v in {'Id':unit_name,**props}.items()))
             out='\n\n'.join(blocks)+'\n'
@@ -25,9 +25,10 @@ class FakeSystemctl:
             out=''.join(f"{n}.timer {u['timer'].get('UnitFileState','')} enabled\n" for n,u in self.units.items())
         return SimpleNamespace(returncode=0,stdout=out,stderr='')
 
-def unit(timer_state='enabled',timer_active='active',service='inactive',last='@1767254400',status='0'):
-    return {'timer':{'LoadState':'loaded','ActiveState':timer_active,'UnitFileState':timer_state,'NextElapseUSecRealtime':'@1767340800','LastTriggerUSec':last},
-            'service':{'LoadState':'loaded','ActiveState':service,'ExecMainStatus':status}}
+def unit(timer_state='enabled',timer_active='active',service='inactive',last='Thu 2026-01-01 09:00:00 UTC',started='',status='0'):
+    # Values as real systemd 255 prints them in `systemctl show`.
+    return {'timer':{'LoadState':'loaded','ActiveState':timer_active,'UnitFileState':timer_state,'NextElapseUSecRealtime':'Fri 2026-01-02 09:00:00 UTC','LastTriggerUSec':last},
+            'service':{'LoadState':'loaded','ActiveState':service,'ExecMainStartTimestamp':started,'ExecMainStatus':status}}
 
 class TestSystemdBackend(unittest.TestCase):
     def setUp(self):
@@ -35,8 +36,12 @@ class TestSystemdBackend(unittest.TestCase):
     def backend(self,units=None,fail=()):
         self.fake=FakeSystemctl(units,fail);return Systemd(run=self.fake,unit_dir=self.dir)
     def test_status_mapping(self):
-        b=self.backend({'ready':unit(),'busy':unit(service='activating'),'off':unit(timer_state='disabled',timer_active='inactive'),'never':unit(last='')})
-        rows={r['id']:r for r in b({'operation':'list','tasks':[{'id':n,'name':n} for n in ('ready','busy','off','never','gone')]})}
+        b=self.backend({'ready':unit(),'busy':unit(service='activating'),'off':unit(timer_state='disabled',timer_active='inactive'),'never':unit(last=''),
+                        'manual':unit(last='',started='Mon 2026-12-21 14:48:53 UTC',status='2'),'epoch':unit(last='@1767254400')})
+        rows={r['id']:r for r in b({'operation':'list','tasks':[{'id':n,'name':n} for n in ('ready','busy','off','never','gone','manual','epoch')]})}
+        self.assertEqual((rows['ready']['last_run'],rows['ready']['next_run']),('2026-01-01 09:00:00','2026-01-02 09:00:00'))
+        self.assertEqual((rows['manual']['last_run'],rows['manual']['last_result']),('2026-12-21 14:48:53',2))  # Run now, not the timer
+        self.assertRegex(rows['epoch']['last_run'],r'^2026-01-0[12] ')
         self.assertEqual(rows['ready']['state'],'Ready');self.assertEqual(rows['ready']['last_result'],0);self.assertTrue(rows['ready']['enabled'])
         self.assertRegex(rows['ready']['last_run'],r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$');self.assertEqual(rows['ready']['multiple_instances'],'IgnoreNew')
         self.assertEqual(rows['busy']['state'],'Running');self.assertEqual(rows['off']['state'],'Disabled');self.assertFalse(rows['off']['enabled'])

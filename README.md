@@ -349,6 +349,7 @@ The script installs dependencies with `uv sync`, turns on lingering for that acc
 - The program and start-in folder are absolute Linux paths, for example `/home/you/scripts/backup.sh`.
 - **When I sign in** is not offered. With lingering on, the user manager starts at boot, so use **At computer startup**.
 - **Repeat every** works with **Once** only, and repeats until the timer is disabled.
+- **Daily** and **Weekly** use only the time (and days) you pick: they start running right away, not from the start date. Use **Once** for a single future run.
 - Missed calendar runs are caught up after downtime (`Persistent=true`).
 
 ## Security and operational behavior

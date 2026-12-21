@@ -50,6 +50,8 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$RUN_UID/bus
 ExecStart="$UV" --directory "$ROOT" run --no-dev python app.py
 Restart=on-failure
 RestartSec=5
+# uv exits with 143 when systemd stops it with SIGTERM; that is a normal stop, not a failure.
+SuccessExitStatus=143
 NoNewPrivileges=true
 
 [Install]
