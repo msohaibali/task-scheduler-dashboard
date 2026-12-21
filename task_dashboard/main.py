@@ -22,14 +22,21 @@ def main():
     )
     if os.name != "nt":
         sys.exit("Run on an authorized Windows machine.")
-    if not (ROOT / "config.json").exists() or not (ROOT / "auth.json").exists():
-        sys.exit("Run uv run python configure.py first.")
+    config, auth_file = ROOT / "config.json", ROOT / "auth.json"
+    if not config.exists():
+        config.write_text(json.dumps({"tasks": []}, indent=2) + "\n", encoding="utf-8")
+    auth = json.loads(auth_file.read_text(encoding="utf-8")) if auth_file.exists() else {}
+    if not auth:
+        logging.getLogger("task_dashboard").info(
+            "No password yet. Open http://127.0.0.1:8765 on this computer to create it."
+        )
     app = create_app(
-        load_tasks(ROOT / "config.json"),
-        json.loads((ROOT / "auth.json").read_text(encoding="utf-8")),
+        load_tasks(config),
+        auth,
         ROOT / "audit.sqlite3",
         public_host=os.environ.get("TASK_DASHBOARD_PUBLIC_HOST"),
-        config_path=ROOT / "config.json",
+        config_path=config,
         allow_create=os.environ.get("TASK_DASHBOARD_ALLOW_CREATE") == "1",
+        auth_path=auth_file,
     )
     uvicorn.run(app, host="127.0.0.1", port=8765, workers=1, proxy_headers=False)

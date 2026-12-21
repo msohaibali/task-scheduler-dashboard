@@ -1,5 +1,6 @@
-import getpass, hashlib, hmac, json, secrets
+import getpass, hmac, json
 from pathlib import Path
+from task_dashboard.auth import new_auth
 ROOT=Path(__file__).resolve().parent
 if not (ROOT/'config.json').exists():
     (ROOT/'config.json').write_text(json.dumps({'tasks': []}, indent=2)+'\n', encoding='utf-8')
@@ -13,6 +14,5 @@ while True:
     if not hmac.compare_digest(p.encode(),getpass.getpass('Confirm password: ').encode()):
         print('Passwords do not match.'); continue
     break
-salt=secrets.token_bytes(32)
-(ROOT/'auth.json').write_text(json.dumps({'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',p.encode(),salt,600000).hex()}), encoding='utf-8')
+(ROOT/'auth.json').write_text(json.dumps(new_auth(p)), encoding='utf-8')
 print('Password saved. Restart the application after password changes.')

@@ -103,21 +103,21 @@ uv sync
 
 This creates `.venv` and resolves the dependencies from `pyproject.toml`. If a lockfile has not yet been generated, uv creates `uv.lock`. To install only runtime dependencies, use `uv sync --no-dev`. No separate `pip install` or virtual environment activation is needed.
 
-### 4. Create the application password
-
-```powershell
-uv run python configure.py
-```
-
-Setup creates an empty `config.json` if missing and prompts for an application password (14–256 characters). A salted password hash is saved in `auth.json`; no plaintext password is stored. Running setup again preserves your existing configuration and asks before resetting the password.
-
-### 5. Start the application
+### 4. Start the application
 
 ```powershell
 uv run python app.py
 ```
 
-On the same Windows machine, open **<http://127.0.0.1:8765>** and sign in. You can also use `http://localhost:8765`.
+On the same Windows machine, open **<http://127.0.0.1:8765>**. You can also use `http://localhost:8765`.
+
+### 5. Create the application password
+
+The first time, the dashboard asks you to **create a password** (14–256 characters, typed twice) and then signs you in. Only a salted hash is saved, in `auth.json`; no plaintext password is stored. An empty `config.json` is created if it is missing.
+
+The password can be created only from the computer running the dashboard (`127.0.0.1` or `localhost`), never through a public tunnel address.
+
+To set or reset the password from PowerShell instead, run `uv run python configure.py` and restart the dashboard.
 
 Keep the process running. Press `Ctrl+C` in PowerShell to stop the dashboard; the original scheduled jobs continue under Windows. The app does not install a Windows service or automatically start at boot. If a persistent process is needed, use your organization's approved service-management process and a dedicated identity.
 
@@ -274,6 +274,8 @@ These are local application endpoints, not a public API. Interactive Swagger/Ope
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
+| GET | `/api/setup` | `{ "needed": true }` until a password exists. No sign-in required. |
+| POST | `/api/setup` | First-run only, from `127.0.0.1`/`localhost`: `{ "password": "…", "confirm": "…" }`. Saves `auth.json` and signs you in; `409` once a password exists. |
 | POST | `/api/login` | Sign in with JSON `{ "password": "…" }`. |
 | GET | `/api/session` | Validate the session and retrieve its CSRF token. |
 | POST | `/api/logout` | End the active session. |
@@ -403,7 +405,7 @@ task-scheduler-dashboard/
 ├── .gitignore                   # Excludes local secrets and runtime files
 ├── .python-version              # Default Python version
 ├── app.py                       # Start command (`uv run python app.py`)
-├── configure.py                 # Initial password and config setup
+├── configure.py                 # Set or reset the password from the command line
 ├── config.example.json          # Generic sample configuration
 ├── pyproject.toml               # uv dependency metadata
 ├── uv.lock                      # Pinned dependency versions
