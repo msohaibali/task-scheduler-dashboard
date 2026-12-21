@@ -396,6 +396,9 @@ For Claude Desktop: **Settings → Developer → Edit Config**, paste it, and re
 
 **Safety.**
 
+![Recent operator activity showing an AI agent named Claude Desktop viewing a log, running a task and creating a task, each entry marked with the agent's name](assets/agent-activity.png)
+
+
 - An agent sees only the tools its token allows, and the dashboard enforces the same limits on every request.
 - Agents can't change the dashboard's task list, manage tokens or see your password.
 - Tokens work only on this computer, never through a Cloudflare tunnel.
