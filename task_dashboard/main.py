@@ -3,8 +3,10 @@
 import json
 import logging
 import os
+import shutil
 import sys
 
+from .scheduler import Systemd, powershell
 from .settings import PROJECT_DIR as ROOT
 from .tasks import load_tasks
 from .web import create_app
@@ -20,8 +22,12 @@ def main():
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
-    if os.name != "nt":
-        sys.exit("Run on an authorized Windows machine.")
+    if os.name == "nt":
+        backend = powershell
+    elif sys.platform.startswith("linux") and shutil.which("systemctl"):
+        backend = Systemd()
+    else:
+        sys.exit("Run on Windows, or on Linux with systemd.")
     config, auth_file = ROOT / "config.json", ROOT / "auth.json"
     if not config.exists():
         config.write_text(json.dumps({"tasks": []}, indent=2) + "\n", encoding="utf-8")
@@ -31,9 +37,10 @@ def main():
             "No password yet. Open http://127.0.0.1:8765 on this computer to create it."
         )
     app = create_app(
-        load_tasks(config),
+        load_tasks(config, backend.kind),
         auth,
         ROOT / "audit.sqlite3",
+        backend,
         public_host=os.environ.get("TASK_DASHBOARD_PUBLIC_HOST"),
         config_path=config,
         allow_create=os.environ.get("TASK_DASHBOARD_ALLOW_CREATE") == "1",

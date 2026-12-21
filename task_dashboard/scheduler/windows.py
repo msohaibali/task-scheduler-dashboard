@@ -71,3 +71,7 @@ def powershell(payload):
         raise RuntimeError(
             "Unexpected scheduler response; verify actual task state."
         ) from exc
+
+
+powershell.kind = "windows"
+powershell.label = "Windows Task Scheduler"
