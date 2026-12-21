@@ -3,6 +3,7 @@
 import hmac
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -14,11 +15,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import agents
 from .auth import MAX_LENGTH, MIN_LENGTH, create_auth_file, new_auth, verify
 from .logs import log_root, read_log, regular_log
-from .models import Login, NewTaskChange, Setup, TaskChange
+from .models import AgentTokenIn, Login, NewTaskChange, Setup, TaskChange
 from .scheduler import CREATE_PREFIX, powershell
-from .settings import HOSTS, LOCK, ORIGINS, PACKAGE_DIR, SESSION_TTL
+from .settings import HOSTS, LOCK, ORIGINS, PACKAGE_DIR, PROJECT_DIR, SESSION_TTL
 from .tasks import (
     CREATE_PATH,
     ConflictError,
@@ -71,7 +73,9 @@ def create_app(
         finally:
             db.close()
 
-    def audit(task, action, result):
+    def audit(task, action, result, agent=None):
+        if agent:
+            result += f" · agent {agent['name']}"
         with database() as db:
             db.execute(
                 "INSERT INTO audit(ts,task,action,result) VALUES(?,?,?,?)",
@@ -87,14 +91,17 @@ def create_app(
         db.execute(
             "CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT, task TEXT, action TEXT, result TEXT)"
         )
+        db.execute(agents.SCHEMA)
 
     @app.middleware("http")
     async def guard(request, call_next):
         if request.headers.get("host") not in hosts:
             return JSONResponse({"detail": "Local access only"}, status_code=403)
+        # Agent requests carry a bearer token instead of cookies; browsers can't add that header cross-site.
         if (
             request.method not in ("GET", "HEAD")
             and request.headers.get("origin") not in origins
+            and not agents.bearer(request)
         ):
             return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
         res = await call_next(request)
@@ -110,6 +117,18 @@ def create_app(
         return res
 
     def session(request, write=False):
+        """Returns the signed-in operator's session, or {"agent": {...}} for a valid agent token."""
+        token = agents.bearer(request)
+        if token is not None:
+            if request.headers.get("host") not in HOSTS:
+                raise HTTPException(403, "Agent tokens work only on this computer (127.0.0.1 or localhost).")
+            with database() as db:
+                db.row_factory = sqlite3.Row
+                row = db.execute("SELECT * FROM agent_tokens WHERE hash=?", (agents.token_hash(token),)).fetchone()
+                if not row:
+                    raise HTTPException(401, "Invalid or revoked agent token.")
+                db.execute("UPDATE agent_tokens SET last_used=? WHERE id=?", (agents.now(), row["id"]))
+            return {"agent": agents.public(row)}
         sid = request.cookies.get("task_dashboard_session", "")
         with LOCK:
             s = sessions.get(sid)
@@ -239,7 +258,9 @@ def create_app(
 
     @app.post("/api/tasks/{task_id}/{action}")
     def operate(task_id: str, action: str, request: Request):
-        session(request, True)
+        agent = session(request, True).get("agent")
+        if agent and not agent["operate"]:
+            raise HTTPException(403, "This agent token can't run, stop, enable or disable tasks.")
         t = tasks.get(task_id)
         if not t or action not in ("run", "stop", "enable", "disable"):
             raise HTTPException(404, "Unknown task or operation.")
@@ -252,17 +273,17 @@ def create_app(
                 raise HTTPException(
                     409, "Recent run request. Wait and check task status."
                 )
-            audit(task_id, action, "requested")
+            audit(task_id, action, "requested", agent)
             if action == "run":
                 pending[task_id] = time.monotonic() + 15
             try:
                 backend({"operation": action, "task": public_task(t)})
-                audit(task_id, action, "accepted by scheduler; not completion")
+                audit(task_id, action, "accepted by scheduler; not completion", agent)
                 return {
                     "message": f"Request accepted by {label}. Refresh to check actual status."
                 }
             except RuntimeError as e:
-                audit(task_id, action, "not confirmed: " + str(e))
+                audit(task_id, action, "not confirmed: " + str(e), agent)
                 raise HTTPException(409, str(e))
 
     @app.get("/api/tasks/{task_id}/logs")
@@ -292,10 +313,73 @@ def create_app(
 
     @app.get("/api/tasks/{task_id}/logs/content")
     def view_log(task_id: str, name: str, request: Request):
-        session(request)
+        agent = session(request).get("agent")
         result = read_log(log_root(tasks.get(task_id)), name)
-        audit(task_id, "view_log", name)
+        audit(task_id, "view_log", name, agent)
         return result
+
+    def operator(request, write=False):
+        s = session(request, write)
+        if "agent" in s:
+            raise HTTPException(403, "Agent tokens can't manage agent tokens.")
+        return s
+
+    @app.get("/api/agent")
+    def agent_info(request: Request):
+        """What the calling agent token may do; the MCP server uses it to decide which tools to offer."""
+        agent = session(request).get("agent")
+        if not agent:
+            raise HTTPException(404, "Only for agent tokens.")
+        return {**agent, "can_create": bool(agent["create"] and allow_create and config_path is not None), "platform": kind}
+
+    @app.get("/api/agent-tokens")
+    def list_agent_tokens(request: Request):
+        operator(request)
+        with database() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("SELECT * FROM agent_tokens ORDER BY id").fetchall()
+        # project_dir and uv fill in the MCP client config shown to the signed-in operator. MCP clients
+        # start servers with a minimal PATH, so the config needs uv's full path.
+        return {"tokens": [agents.public(r) for r in rows], "can_create": allow_create,
+                "project_dir": str(PROJECT_DIR), "uv": shutil.which("uv") or "uv"}
+
+    @app.post("/api/agent-tokens", status_code=201)
+    def create_agent_token(data: AgentTokenIn, request: Request):
+        operator(request, True)
+        name = data.name.strip()
+        if not name or any(ord(c) < 32 for c in name):
+            raise HTTPException(422, "Enter a name for the token, for example Claude Desktop.")
+        with LOCK:
+            if not check_password(data.password):
+                audit("-", "agent-token-create", "denied: incorrect password")
+                raise HTTPException(403, "Incorrect password.")
+            token = agents.new_token()
+            with database() as db:
+                if db.execute("SELECT COUNT(*) FROM agent_tokens").fetchone()[0] >= 20:
+                    raise HTTPException(409, "Revoke an unused token first (at most 20).")
+                cur = db.execute(
+                    "INSERT INTO agent_tokens(name,hash,can_operate,can_create,created) VALUES(?,?,?,?,?)",
+                    (name, agents.token_hash(token), int(data.operate), int(data.create), agents.now()),
+                )
+            perms = ", ".join(["read"] + (["operate"] if data.operate else []) + (["create"] if data.create else []))
+            audit("-", "agent-token-create", f"{name} ({perms})")
+        # The token itself is returned only here; it cannot be shown again.
+        return {"id": cur.lastrowid, "name": name, "operate": data.operate, "create": data.create, "token": token}
+
+    @app.delete("/api/agent-tokens/{token_id}")
+    def revoke_agent_token(token_id: int, data: Login, request: Request):
+        operator(request, True)
+        with LOCK:
+            if not check_password(data.password):
+                audit("-", "agent-token-revoke", "denied: incorrect password")
+                raise HTTPException(403, "Incorrect password.")
+            with database() as db:
+                row = db.execute("SELECT name FROM agent_tokens WHERE id=?", (token_id,)).fetchone()
+                if not row:
+                    raise HTTPException(404, "Unknown token.")
+                db.execute("DELETE FROM agent_tokens WHERE id=?", (token_id,))
+            audit("-", "agent-token-revoke", row[0])
+        return {"revoked": token_id}
 
     @app.get("/api/audit")
     def history(request: Request):
@@ -314,9 +398,14 @@ def create_app(
     if config_path is not None:
 
         def apply_change(request, password, task_id, action, mutate, register=None):
-            session(request, True)
+            agent = session(request, True).get("agent")
             with LOCK:
-                if not check_password(password):
+                if agent:
+                    # Agents may only create tasks (when allowed); the task list itself stays the operator's.
+                    if action != "task-create" or not agent["create"]:
+                        audit(task_id, action, "denied: not allowed for agent tokens", agent)
+                        raise HTTPException(403, "Agent tokens can't change the dashboard's task list.")
+                elif not password or not check_password(password):
                     audit(task_id, action, "denied: incorrect password")
                     raise HTTPException(403, "Incorrect password.")
                 try:
@@ -359,7 +448,7 @@ def create_app(
                 save_tasks(config_path, new)
                 tasks.clear()
                 tasks.update(new)
-                audit(saved["id"] if saved else task_id, action, "saved")
+                audit(saved["id"] if saved else task_id, action, "saved", agent)
                 return saved
 
         def index_of(entries, task_id):
@@ -376,7 +465,7 @@ def create_app(
 
         @app.get("/api/windows-tasks")
         def windows_tasks(request: Request):
-            session(request)
+            agent = session(request).get("agent")
             try:
                 with LOCK:
                     rows = backend({"operation": "discover"})
@@ -392,12 +481,14 @@ def create_app(
                 ),
                 key=lambda r: (r["path"].casefold(), r["name"].casefold()),
             )[:5000]
-            audit("-", "discover", f"listed {len(rows)} tasks")
+            audit("-", "discover", f"listed {len(rows)} tasks", agent)
             return {"tasks": rows}
 
         @app.post("/api/windows-tasks", status_code=201)
         def create_windows_task(data: NewTaskChange, request: Request):
-            session(request, True)
+            agent = session(request, True).get("agent")
+            if agent and not agent["create"]:
+                raise HTTPException(403, "This agent token can't create tasks.")
             if not allow_create:
                 raise HTTPException(
                     403,
@@ -442,7 +533,7 @@ def create_app(
                         }
                     )
                 except RuntimeError as e:
-                    audit(saved["id"], "task-create", "not created: " + str(e))
+                    audit(saved["id"], "task-create", "not created: " + str(e), agent)
                     raise HTTPException(409, str(e))
 
             return apply_change(
