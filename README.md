@@ -116,6 +116,8 @@ On the same Windows machine, open **<http://127.0.0.1:8765>**. You can also use 
 
 ### 5. Create the application password
 
+![First-time setup screen asking for a new password and confirmation](assets/first-run-setup.png)
+
 The first time, the dashboard asks you to **create a password** (14–256 characters, typed twice) and then signs you in. Only a salted hash is saved, in `auth.json`; no plaintext password is stored. An empty `config.json` is created if it is missing.
 
 The password can be created only from the computer running the dashboard (`127.0.0.1` or `localhost`), never through a public tunnel address.
@@ -327,6 +329,8 @@ The application never accepts scripts or shell commands from the browser. Task n
 ## Linux (systemd)
 
 On Linux the dashboard manages **systemd user timers** of the account it runs as, using `systemctl --user`. It needs no root access while running.
+
+![Dashboard on Linux showing five systemd timers that are ready, running or disabled, with last and next runs and actions](assets/linux-dashboard.png)
 
 | Dashboard | systemd |
 | --- | --- |
