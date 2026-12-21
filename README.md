@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml/badge.svg)](https://github.com/msohaibali/task-scheduler-dashboard/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/msohaibali/task-scheduler-dashboard)](https://github.com/msohaibali/task-scheduler-dashboard/releases)
+[![MCP server](https://img.shields.io/badge/MCP-server-6E56CF?logo=modelcontextprotocol&logoColor=white)](#ai-agents-mcp)
 [![Downloads](https://img.shields.io/github/downloads/msohaibali/task-scheduler-dashboard/total)](https://github.com/msohaibali/task-scheduler-dashboard/releases)
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fmsohaibali%2Ftask-scheduler-dashboard%2Fmain%2Fpyproject.toml)](pyproject.toml)
 [![License](https://img.shields.io/github/license/msohaibali/task-scheduler-dashboard)](LICENSE)
