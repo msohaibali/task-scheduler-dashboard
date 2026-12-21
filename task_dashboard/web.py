@@ -1,0 +1,447 @@
+"""The FastAPI application: authentication, task operations, logs and configuration."""
+
+import hashlib
+import hmac
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .logs import log_root, read_log, regular_log
+from .models import Login, NewTaskChange, TaskChange
+from .scheduler import powershell
+from .settings import HOSTS, LOCK, ORIGINS, PACKAGE_DIR, SESSION_TTL
+from .tasks import (
+    CREATE_PATH,
+    ConflictError,
+    load_tasks,
+    make_id,
+    new_task_problem,
+    normalize_tasks,
+    public_task,
+    save_tasks,
+)
+
+
+def create_app(
+    tasks,
+    auth,
+    db_path,
+    backend=powershell,
+    public_host=None,
+    config_path=None,
+    allow_create=False,
+):
+    # Opt-in: one extra HTTPS hostname (e.g. a Cloudflare tunnel) that may reach the app.
+    public_host = (public_host or "").strip().lower()
+    if public_host and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", public_host):
+        raise ValueError(
+            "TASK_DASHBOARD_PUBLIC_HOST must be a bare hostname, for example example.trycloudflare.com"
+        )
+    extra = (public_host,) if public_host else ()
+    hosts = HOSTS + extra
+    origins = ORIGINS + tuple("https://" + x for x in extra)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", *extra]
+    )
+    sessions = {}
+    failures = []
+    pending = {}
+
+    @contextmanager
+    def database():
+        db = sqlite3.connect(db_path)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def audit(task, action, result):
+        with database() as db:
+            db.execute(
+                "INSERT INTO audit(ts,task,action,result) VALUES(?,?,?,?)",
+                (
+                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    task,
+                    action,
+                    result,
+                ),
+            )
+
+    with database() as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT, task TEXT, action TEXT, result TEXT)"
+        )
+
+    @app.middleware("http")
+    async def guard(request, call_next):
+        if request.headers.get("host") not in hosts:
+            return JSONResponse({"detail": "Local access only"}, status_code=403)
+        if (
+            request.method not in ("GET", "HEAD")
+            and request.headers.get("origin") not in origins
+        ):
+            return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
+        res = await call_next(request)
+        res.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            }
+        )
+        return res
+
+    def session(request, write=False):
+        sid = request.cookies.get("task_dashboard_session", "")
+        with LOCK:
+            s = sessions.get(sid)
+            if not s or s["expires"] <= time.monotonic():
+                sessions.pop(sid, None)
+                raise HTTPException(401, "Please sign in.")
+            if write and not hmac.compare_digest(
+                s["csrf"], request.headers.get("x-csrf-token", "")
+            ):
+                raise HTTPException(403, "Invalid CSRF token.")
+            return s
+
+    @app.get("/")
+    def index():
+        return FileResponse(PACKAGE_DIR / "static" / "index.html")
+
+    def check_password(password):
+        # Caller holds LOCK. Shared by sign-in and task changes so both count toward one rate limit.
+        now = time.monotonic()
+        failures[:] = [v for v in failures if now - v < 300]
+        if len(failures) >= 5:
+            raise HTTPException(429, "Too many attempts. Try again in 5 minutes.")
+        actual = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(auth["salt"]), 600000
+        ).hex()
+        if hmac.compare_digest(actual, auth["hash"]):
+            failures.clear()
+            return True
+        failures.append(now)
+        return False
+
+    @app.post("/api/login")
+    def login(data: Login):
+        now = time.monotonic()
+        with LOCK:
+            if not check_password(data.password):
+                audit("-", "login", "denied")
+                raise HTTPException(401, "Invalid password.")
+            for key in list(sessions):
+                if sessions[key]["expires"] <= now:
+                    sessions.pop(key)
+            sessions.clear()  # single operator session
+            sid = secrets.token_urlsafe(32)
+            csrf = secrets.token_urlsafe(32)
+            sessions[sid] = {"expires": now + SESSION_TTL, "csrf": csrf}
+            audit("-", "login", "accepted")
+        response = JSONResponse({"csrf": csrf})
+        response.set_cookie(
+            "task_dashboard_session",
+            sid,
+            httponly=True,
+            samesite="strict",
+            max_age=SESSION_TTL,
+            path="/",
+        )
+        return response
+
+    @app.get("/api/session")
+    def get_session(request: Request):
+        return {"csrf": session(request)["csrf"]}
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        session(request, True)
+        with LOCK:
+            sessions.pop(request.cookies.get("task_dashboard_session", ""), None)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("task_dashboard_session")
+        return response
+
+    def statuses():
+        rows = backend(
+            {"operation": "list", "tasks": [public_task(t) for t in tasks.values()]}
+        )
+        if not isinstance(rows, list):
+            raise RuntimeError("Invalid scheduler status.")
+        by_id = {r["id"]: r for r in rows}
+        return [
+            {
+                **public_task(t),
+                **by_id.get(t["id"], {"state": "Unavailable"}),
+                "has_logs": bool(t.get("log_path")),
+                "pending": pending.get(t["id"], 0) > time.monotonic(),
+            }
+            for t in tasks.values()
+        ]
+
+    @app.get("/api/tasks")
+    def list_tasks(request: Request):
+        session(request)
+        try:
+            with LOCK:
+                return {"tasks": statuses()}
+        except RuntimeError as e:
+            raise HTTPException(503, str(e))
+
+    @app.post("/api/tasks/{task_id}/{action}")
+    def operate(task_id: str, action: str, request: Request):
+        session(request, True)
+        t = tasks.get(task_id)
+        if not t or action not in ("run", "stop", "enable", "disable"):
+            raise HTTPException(404, "Unknown task or operation.")
+        if (action == "stop" and not t["allow_stop"]) or (
+            action in ("enable", "disable") and not t["allow_schedule_changes"]
+        ):
+            raise HTTPException(403, "Operation is not enabled for this task.")
+        with LOCK:
+            if action == "run" and pending.get(task_id, 0) > time.monotonic():
+                raise HTTPException(
+                    409, "Recent run request. Wait and check task status."
+                )
+            audit(task_id, action, "requested")
+            if action == "run":
+                pending[task_id] = time.monotonic() + 15
+            try:
+                backend({"operation": action, "task": public_task(t)})
+                audit(task_id, action, "accepted by scheduler; not completion")
+                return {
+                    "message": "Request accepted by Windows Task Scheduler. Refresh to check actual status."
+                }
+            except RuntimeError as e:
+                audit(task_id, action, "not confirmed: " + str(e))
+                raise HTTPException(409, str(e))
+
+    @app.get("/api/tasks/{task_id}/logs")
+    def list_logs(task_id: str, request: Request):
+        session(request)
+        folder = log_root(tasks.get(task_id))
+        rows = []
+        try:
+            for p in folder.iterdir():
+                try:
+                    _, info = regular_log(folder, p.name)
+                except HTTPException:
+                    continue
+                rows.append(
+                    {
+                        "name": p.name,
+                        "size": info.st_size,
+                        "modified": datetime.fromtimestamp(
+                            info.st_mtime, timezone.utc
+                        ).isoformat(),
+                    }
+                )
+        except (OSError, ValueError, OverflowError):
+            raise HTTPException(503, "Log folder could not be listed.")
+        rows.sort(key=lambda row: (row["modified"], row["name"]), reverse=True)
+        return {"files": rows}
+
+    @app.get("/api/tasks/{task_id}/logs/content")
+    def view_log(task_id: str, name: str, request: Request):
+        session(request)
+        result = read_log(log_root(tasks.get(task_id)), name)
+        audit(task_id, "view_log", name)
+        return result
+
+    @app.get("/api/audit")
+    def history(request: Request):
+        session(request)
+        with database() as db:
+            db.row_factory = sqlite3.Row
+            return {
+                "entries": [
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT ts,task,action,result FROM audit ORDER BY id DESC LIMIT 100"
+                    )
+                ]
+            }
+
+    if config_path is not None:
+
+        def apply_change(request, password, task_id, action, mutate, register=None):
+            session(request, True)
+            with LOCK:
+                if not check_password(password):
+                    audit(task_id, action, "denied: incorrect password")
+                    raise HTTPException(403, "Incorrect password.")
+                try:
+                    current = load_tasks(config_path)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    raise HTTPException(
+                        422, "config.json is invalid; fix the file and retry."
+                    )
+                entries = list(current.values())
+                entry = mutate(entries, current)
+                try:
+                    new = normalize_tasks(entries)
+                except ConflictError as e:
+                    raise HTTPException(409, str(e))
+                except (ValueError, KeyError, TypeError) as e:
+                    raise HTTPException(422, str(e))
+                saved = new[entry["id"]] if entry else None
+                if saved:
+                    if saved.get("log_path") and not Path(saved["log_path"]).is_dir():
+                        raise HTTPException(
+                            422, "Log folder does not exist or is not accessible."
+                        )
+                    if register:
+                        register(saved)
+                    try:
+                        rows = backend(
+                            {"operation": "list", "tasks": [public_task(saved)]}
+                        )
+                    except RuntimeError as e:
+                        raise HTTPException(503, str(e))
+                    if (
+                        not isinstance(rows, list)
+                        or not rows
+                        or rows[0].get("state") == "Unavailable"
+                    ):
+                        raise HTTPException(
+                            422,
+                            "Task not found in Windows Task Scheduler or access denied.",
+                        )
+                save_tasks(config_path, new)
+                tasks.clear()
+                tasks.update(new)
+                audit(saved["id"] if saved else task_id, action, "saved")
+                return saved
+
+        def index_of(entries, task_id):
+            i = next((n for n, t in enumerate(entries) if t["id"] == task_id), None)
+            if i is None:
+                raise HTTPException(404, "Unknown task.")
+            return i
+
+        @app.get("/api/config/tasks")
+        def config_tasks(request: Request):
+            session(request)
+            with LOCK:
+                return {"tasks": list(tasks.values()), "can_create": allow_create}
+
+        @app.get("/api/windows-tasks")
+        def windows_tasks(request: Request):
+            session(request)
+            try:
+                with LOCK:
+                    rows = backend({"operation": "discover"})
+            except RuntimeError as e:
+                raise HTTPException(503, str(e))
+            if not isinstance(rows, list):
+                raise HTTPException(503, "Unexpected scheduler response.")
+            rows = sorted(
+                (
+                    {k: str(r.get(k) or "") for k in ("path", "name", "state")}
+                    for r in rows
+                    if isinstance(r, dict)
+                ),
+                key=lambda r: (r["path"].casefold(), r["name"].casefold()),
+            )[:5000]
+            audit("-", "discover", f"listed {len(rows)} tasks")
+            return {"tasks": rows}
+
+        @app.post("/api/windows-tasks", status_code=201)
+        def create_windows_task(data: NewTaskChange, request: Request):
+            session(request, True)
+            if not allow_create:
+                raise HTTPException(
+                    403,
+                    "Creating tasks is turned off. Set TASK_DASHBOARD_ALLOW_CREATE=1 and restart the dashboard.",
+                )
+            t = data.task
+            problem = new_task_problem(t)
+            if problem:
+                raise HTTPException(422, problem)
+            timed = t.trigger in ("once", "daily", "weekly")
+            spec = {
+                "program": t.program,
+                "arguments": t.arguments,
+                "working_dir": t.working_dir or None,
+                "trigger": t.trigger,
+                "start": t.start if timed else None,
+                "days": list(t.days) if t.trigger == "weekly" else [],
+                "repeat_minutes": t.repeat_minutes,
+            }
+
+            def mutate(entries, current):
+                entry = {
+                    "id": make_id(t.label or t.name, set(current)),
+                    "label": t.label or t.name,
+                    "path": CREATE_PATH,
+                    "name": t.name,
+                    "log_path": t.log_path,
+                    "allow_stop": t.allow_stop,
+                    "allow_schedule_changes": t.allow_schedule_changes,
+                }
+                entries.append(entry)
+                return entry
+
+            def register(saved):
+                try:
+                    backend(
+                        {
+                            "operation": "create",
+                            "task": public_task(saved),
+                            "spec": spec,
+                        }
+                    )
+                except RuntimeError as e:
+                    audit(saved["id"], "task-create", "not created: " + str(e))
+                    raise HTTPException(409, str(e))
+
+            return apply_change(
+                request, data.password, "-", "task-create", mutate, register
+            )
+
+        @app.post("/api/config/tasks", status_code=201)
+        def add_task(data: TaskChange, request: Request):
+            def mutate(entries, current):
+                entry = {
+                    "id": make_id(data.task.label, set(current)),
+                    **data.task.model_dump(),
+                }
+                entries.append(entry)
+                return entry
+
+            return apply_change(request, data.password, "-", "config-add", mutate)
+
+        @app.put("/api/config/tasks/{task_id}")
+        def edit_task(task_id: str, data: TaskChange, request: Request):
+            def mutate(entries, current):
+                entry = {"id": task_id, **data.task.model_dump()}
+                entries[index_of(entries, task_id)] = entry
+                return entry
+
+            return apply_change(request, data.password, task_id, "config-edit", mutate)
+
+        @app.delete("/api/config/tasks/{task_id}")
+        def delete_task(task_id: str, data: Login, request: Request):
+            def mutate(entries, current):
+                entries.pop(index_of(entries, task_id))
+                return None
+
+            apply_change(request, data.password, task_id, "config-delete", mutate)
+            pending.pop(task_id, None)
+            return {"deleted": task_id}
+
+    app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
+    return app

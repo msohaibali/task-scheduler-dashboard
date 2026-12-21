@@ -22,7 +22,7 @@ uv sync
 uv run python -m unittest discover -v -s tests
 ```
 
-The tests use a simulated scheduler, so they run on Windows, macOS and Linux. The app itself (`uv run python app.py`) runs only on Windows, because it calls Windows Task Scheduler through `scheduler.ps1`.
+The tests use a simulated scheduler, so they run on Windows, macOS and Linux. The app itself (`uv run python app.py`) runs only on Windows, because it calls Windows Task Scheduler through `task_dashboard/scheduler/windows.ps1`. Application code lives in the `task_dashboard/` package; `app.py` only starts it.
 
 ## Making a change
 
